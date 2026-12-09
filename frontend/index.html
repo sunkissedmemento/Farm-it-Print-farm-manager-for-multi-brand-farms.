@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bambu Farm</title>
+<style>
+:root{--bg:#eceff3;--panel:#fff;--ink:#16202e;--mute:#667388;--line:#d8dee7;--accent:#2d5bff;--accent-ink:#fff;
+--run:#2d5bff;--ok:#12865a;--warn:#b86e00;--bad:#c4302b;--off:#8b95a5;--chip:#e2e7ee;--shadow:0 1px 2px rgba(22,32,46,.06)}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--panel:#171e28;--ink:#e8edf4;--mute:#8f9db0;--line:#26303d;--accent:#6f90ff;--accent-ink:#0f141b;
+--run:#6f90ff;--ok:#43c48f;--warn:#e8a23a;--bad:#ff7a73;--off:#667388;--chip:#222b38;--shadow:none}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+.bar{max-width:1240px;margin:auto;padding:12px 20px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+h1{font:600 20px "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:-.01em;margin:0}
+nav{display:flex;gap:2px;margin-right:auto}
+.tab{border:0;background:none;padding:7px 12px;border-radius:8px;cursor:pointer;color:var(--mute);font-weight:600}
+.tab[aria-selected=true]{background:var(--ink);color:var(--bg)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:0;background:var(--chip);border-radius:999px;padding:6px 12px;cursor:pointer;color:var(--mute)}
+.chip b{color:var(--ink);margin-left:4px}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}.chip[aria-pressed=true] b{color:var(--bg)}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:8px 14px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.danger{color:var(--bad)}.btn.sm{padding:6px 10px}.btn:disabled{opacity:.4;cursor:not-allowed}
+main{max-width:1240px;margin:auto;padding:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column}
+.tile.off{opacity:.72}
+.head{padding:14px 16px 10px;display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.name{font-weight:600;font-size:16px;overflow-wrap:anywhere}.sub{color:var(--mute);font-size:12.5px}
+.state{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.job{padding:0 16px;color:var(--mute);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:20px}
+.bedwrap{padding:10px 16px 4px}
+.bed{height:10px;border-radius:3px;background:var(--chip);overflow:hidden}
+.bed i{display:block;height:100%;width:var(--p);background:var(--c);transition:width .8s}
+.meta{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mute);padding:6px 0 0}
+.meta b{color:var(--ink);font-weight:600}
+.temps{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);margin-top:12px}
+.temps div{padding:10px 16px;border-left:1px solid var(--line)}.temps div:first-child{border-left:0}
+.temps small{display:block;color:var(--mute);font-size:12px}.temps span{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.temps em{font-style:normal;color:var(--mute);font-size:12px;font-weight:400}
+.fil{display:flex;gap:6px;padding:10px 16px;border-top:1px solid var(--line);overflow-x:auto}
+.slot{flex:1 0 56px;min-width:56px;border:1px solid var(--line);background:none;border-radius:8px;padding:6px;text-align:center;font-size:12px;cursor:pointer}
+.slot i{display:block;height:14px;border-radius:4px;background:var(--c);border:1px solid var(--line);margin-bottom:4px}
+.slot span{display:block;color:var(--mute)}.slot b{display:block;font-weight:600}.slot small{display:block;color:var(--mute);min-height:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.slot.empty{opacity:.55}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--line);margin-top:auto}
+.btns{display:flex;gap:6px;flex-wrap:wrap}
+.warn,.note,.okmsg{margin:8px 0 0;padding:8px 10px;border-radius:8px;font-size:13px}
+.warn{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
+.note{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
+.okmsg{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok)}
+.tile>.warn{margin:10px 16px 0}
+.thumb{height:150px;background:var(--chip);display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:13px}
+.thumb img{max-width:100%;max-height:100%;object-fit:contain}
+.fbody{padding:12px 16px 4px}.mats{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.mat{display:inline-flex;align-items:center;gap:6px;background:var(--chip);border-radius:999px;padding:3px 10px 3px 6px;font-size:12.5px}
+.mat i{width:12px;height:12px;border-radius:50%;background:var(--c);border:1px solid var(--line)}
+.empty{text-align:center;padding:72px 20px;max-width:440px;margin:auto}
+.empty h2{margin:0 0 6px;font-size:20px}.empty p{color:var(--mute);margin:0 0 18px}
+.drop{outline:2px dashed var(--accent);outline-offset:-8px}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);padding:0;width:min(460px,92vw)}
+dialog.wide{width:min(620px,94vw)}
+dialog::backdrop{background:rgba(10,14,20,.5)}
+form,.dbody{padding:22px}h2.t{margin:0 0 4px;font-size:18px}.dbody>p,form>p{margin:0 0 8px;color:var(--mute);font-size:13.5px}
+label{display:block;margin-top:14px;font-weight:600;font-size:13.5px}
+label small{display:block;font-weight:400;color:var(--mute)}
+input:not([type=checkbox]):not([type=range]):not([type=color]),select{width:100%;margin-top:5px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+input[type=color]{display:block;margin-top:5px;width:64px;height:38px;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+input[type=checkbox]{width:auto;margin:0 9px 0 0}label.row{display:flex;align-items:center;font-weight:400;margin-top:12px}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.acts{display:flex;gap:8px;justify-content:flex-end;margin-top:22px}
+.err{color:var(--bad);font-size:13.5px;margin:12px 0 0;min-height:18px}
+canvas{width:100%;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;margin-top:10px}
+#live{position:fixed;right:16px;bottom:14px;max-width:80vw;font-size:12.5px;color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<header><div class="bar"><h1>Bambu Farm</h1>
+<nav role="tablist"><button class="tab" role="tab" data-view="printers" aria-selected="true">Printers</button><button class="tab" role="tab" data-view="files" aria-selected="false">Files</button></nav>
+<div class="chips" id="chips" role="group" aria-label="Filter printers"></div>
+<button class="btn primary" id="add">Add printer</button>
+<button class="btn primary" id="upload" hidden>Upload files</button><input type="file" id="ufile" accept=".3mf,.gcode" multiple hidden></div></header>
+<main>
+<section id="v-printers"><div class="grid" id="grid"></div><div class="empty" id="empty" hidden><h2>No printers yet</h2><p>Add a printer with its IP, serial number and LAN access code. LAN Mode must be on.</p><button class="btn primary" onclick="openAdd()">Add your first printer</button></div></section>
+<section id="v-files" hidden><div class="grid" id="fgrid"></div><div class="empty" id="fempty" hidden><h2>No files yet</h2><p>Upload sliced files (.gcode.3mf from Bambu Studio, or .gcode). Drag them here or use Upload files.</p></div></section>
+</main>
+<div id="live" role="status">Connecting…</div>
+
+<dialog id="dlg"><form id="form" method="dialog"><h2 class="t">Add printer</h2><p>Find these on the printer screen under Network settings.</p>
+<label>Name<input name="name" maxlength="40" placeholder="P1S 01" required></label>
+<label>IP address<input name="ip" inputmode="decimal" placeholder="192.168.1.110" required></label>
+<label>Serial number<input name="serial" required></label>
+<label>LAN access code<small>Shown on the printer next to the Wi-Fi details</small><input name="code" type="password" autocomplete="off" required></label>
+<p class="err" id="err" role="alert"></p>
+<div class="acts"><button type="button" class="btn" id="cancel">Cancel</button><button class="btn primary" id="save">Save printer</button></div></form></dialog>
+
+<dialog id="pdlg"><form id="pform" method="dialog"><h2 class="t" id="ptitle">Send print</h2>
+<label>File<select id="pfile"></select></label>
+<label>Filament slot<select id="pslot"></select></label>
+<div id="pchk" aria-live="polite"></div>
+<label class="row"><input type="checkbox" id="plevel" checked>Level the bed first</label>
+<label class="row"><input type="checkbox" id="pclear">The bed is clear and I am at the printer</label>
+<p class="err" id="perr" role="alert"></p>
+<div class="acts"><button type="button" class="btn" id="pcancel">Cancel</button><button class="btn primary" id="pgo" disabled>Upload and start</button></div></form></dialog>
+
+<dialog id="fdlg"><form id="fform" method="dialog"><h2 class="t" id="ftitle">Set filament</h2><p>Sets what the printer believes is loaded in this slot. It does not change the spool.</p>
+<label>Brand<input id="fbrand" maxlength="30" placeholder="Bambu Lab, eSun, Polymaker"></label>
+<label>Material<select id="fmat"></select></label>
+<label>Color<input type="color" id="fcol" value="#ffffff"></label>
+<p class="err" id="ferr" role="alert"></p>
+<div class="acts"><button type="button" class="btn" id="fcancel">Cancel</button><button class="btn primary" id="fsave">Save filament</button></div></form></dialog>
+
+<dialog id="vdlg" class="wide"><div class="dbody"><h2 class="t" id="vtitle">G-code preview</h2><p id="vinfo">Reading G-code…</p>
+<canvas id="vcv" width="560" height="560"></canvas><label>Layer<input type="range" id="vlayer" min="0" max="0" value="0"></label>
+<div class="acts"><button class="btn" id="vclose">Close</button></div></div></dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+let list=[],files=[],filter='all',view='printers',pid=null,fslot=null,fpid=null,V=null,okCheck=false;
+const MATS=['PLA','PETG','ABS','ASA','TPU','PC','PA','PVA'];
+const STATES={RUNNING:['Printing','--run'],PAUSE:['Paused','--warn'],FAILED:['Failed','--bad'],FINISH:['Finished','--ok'],IDLE:['Idle','--ok'],PREPARE:['Preparing','--run']};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let sayT;function say(m){$('live').textContent=m;clearTimeout(sayT);sayT=setTimeout(()=>$('live').textContent='Live',6000);}
+const t=v=>v==null||isNaN(v)?'–':Math.round(v)+'°';
+const eta=m=>{if(m==null)return '–';const h=Math.floor(m/60);return h?h+'h '+(m%60)+'m':m+'m';};
+const bytes=n=>n>1e6?(n/1e6).toFixed(1)+' MB':Math.round(n/1e3)+' KB';
+const err=async r=>{const j=await r.json().catch(()=>({}));return typeof j.detail==='string'?j.detail:'Request failed.';};
+function cls(p){if(!p.online)return 'off';const s=p.print.gcode_state;
+ if(s==='RUNNING'||s==='PREPARE')return 'printing';
+ if(s==='FAILED'||s==='PAUSE'||p.print.print_error>0||(p.print.hms||[]).length)return 'attention';return 'idle';}
+const modelLabel=p=>p.model?p.model+(p.combo===true?' Combo':p.combo===false?' Non Combo':''):'Unknown model';
+function fil(p){const d=p.print;if(!p.online)return '';
+ const now=parseInt(d.ams?.tray_now);const units=d.ams?.ams||[];
+ const cell=(label,r,on,slot)=>{const ok=!!(r&&r.tray_type);const c=ok&&r.tray_color?'#'+r.tray_color.slice(0,6):'transparent';
+  const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'';
+  return `<button class="slot${on?' on':''}${ok?'':' empty'}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):'Empty'}</b><small>${esc(br||rem)}</small></button>`;};
+ let h='';units.forEach(u=>{const ui=parseInt(u.id)||0,trays=u.tray||[];
+  for(let i=0;i<4;i++){const r=trays.find(x=>parseInt(x.id)===i);h+=cell(units.length>1?String.fromCharCode(65+ui)+(i+1):String(i+1),r,now===ui*4+i,ui*4+i);}});
+ h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil">${h}</div>`;}
+function tile(p){
+ const d=p.print,k=cls(p),gs=d.gcode_state;
+ const idle=p.online&&(gs==='IDLE'||gs==='FINISH'),active=p.online&&(gs==='RUNNING'||gs==='PAUSE'||gs==='PREPARE');
+ const [label,col]=!p.online?['Offline','--off']:(STATES[gs]||[gs||'Unknown','--off']);
+ const pct=p.online?(d.mc_percent||0):0,running=k==='printing';
+ const e=!p.online&&p.message?`<div class="warn">${esc(p.message)}</div>`:(k==='attention'&&(d.hms||[]).length?'<div class="warn">Printer reports a warning. Check the printer screen.</div>':'');
+ return `<article class="tile ${k==='off'?'off':''}" style="--c:var(${col})">
+ <div class="head"><div><div class="name">${esc(p.name)}</div><div class="sub">${esc(modelLabel(p))} · ${esc(p.ip)}</div></div><span class="state"><i class="dot"></i>${label}</span></div>
+ <div class="job">${p.online?esc(d.subtask_name||d.gcode_file||'No active job'):''}</div>${e}
+ <div class="bedwrap"><div class="bed" style="--p:${pct}%"><i></i></div>
+ <div class="meta"><span><b>${p.online?pct+'%':'–'}</b>${d.total_layer_num?` · layer ${d.layer_num||0}/${d.total_layer_num}`:''}</span><span>${running?'<b>'+eta(d.mc_remaining_time)+'</b> left':''}</span></div></div>
+ <div class="temps"><div><small>Nozzle</small><span>${t(d.nozzle_temper)}${d.nozzle_target_temper>0?` <em>/${t(d.nozzle_target_temper)}</em>`:''}</span></div>
+ <div><small>Bed</small><span>${t(d.bed_temper)}${d.bed_target_temper>0?` <em>/${t(d.bed_target_temper)}</em>`:''}</span></div>
+ <div><small>Chamber</small><span>${t(d.chamber_temper)}</span></div></div>
+ ${fil(p)}
+ <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:`<button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
+function render(){
+ const c={all:list.length,printing:0,idle:0,attention:0,off:0};list.forEach(p=>c[cls(p)]++);
+ const names={all:'All',printing:'Printing',idle:'Idle',attention:'Needs attention',off:'Offline'};
+ $('chips').innerHTML=Object.keys(names).map(k=>`<button class="chip" data-f="${k}" aria-pressed="${filter===k}">${names[k]}<b>${c[k]}</b></button>`).join('');
+ $('grid').innerHTML=list.filter(p=>filter==='all'||cls(p)===filter).map(tile).join('');
+ $('empty').hidden=list.length>0;$('chips').hidden=!list.length||view!=='printers';}
+function renderFiles(){
+ $('fgrid').innerHTML=files.map(f=>{const m=f.meta;return `<article class="tile"><div class="thumb">${m.thumb?`<img src="/api/files/${f.id}/thumb" alt="">`:'No preview'}</div>
+ <div class="fbody"><div class="name">${esc(f.name)}</div><div class="sub">${bytes(f.size)} · ${esc(m.model||'Printer unknown')}${m.nozzle?' · '+esc(m.nozzle)+' mm':''}</div>
+ <div class="mats">${(m.filaments||[]).map(x=>`<span class="mat"><i style="--c:${esc(x.color||'transparent')}"></i>${esc(x.type||'?')}</span>`).join('')||'<span class="sub">Filament unknown</span>'}</div></div>
+ <div class="foot"><div class="btns"><button class="btn sm" data-view="${f.id}">Preview</button><button class="btn sm primary" data-fprint="${f.id}">Print</button></div><button class="btn sm danger" data-fdel="${f.id}">Delete</button></div></article>`;}).join('');
+ $('fempty').hidden=files.length>0;}
+function setView(v){view=v;document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',b.dataset.view===v));
+ $('v-printers').hidden=v!=='printers';$('v-files').hidden=v!=='files';$('add').hidden=v!=='printers';$('upload').hidden=v!=='files';render();}
+document.querySelector('nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b)setView(b.dataset.view);};
+async function loadFiles(){files=await (await fetch('/api/files')).json();renderFiles();}
+$('chips').onclick=e=>{const b=e.target.closest('[data-f]');if(b){filter=b.dataset.f;render();}};
+
+/* printers */
+function openAdd(){$('form').reset();$('err').textContent='';$('dlg').showModal();}
+$('add').onclick=openAdd;$('cancel').onclick=()=>$('dlg').close();
+$('form').onsubmit=async e=>{e.preventDefault();$('save').disabled=true;$('err').textContent='';
+ try{const r=await fetch('/api/printers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData($('form'))))});
+  if(!r.ok){$('err').textContent=await err(r);return;}$('dlg').close();}catch{$('err').textContent='Cannot reach the Bambu Farm server.';}finally{$('save').disabled=false;}};
+$('grid').addEventListener('click',async e=>{
+ const rm=e.target.closest('[data-rm]');if(rm){const p=list.find(x=>x.id==rm.dataset.rm);if(!confirm(`Remove ${p.name}? Its saved access code is deleted.`))return;
+  await fetch('/api/printers/'+p.id,{method:'DELETE'});list=list.filter(x=>x.id!=p.id);render();return;}
+ const pb=e.target.closest('[data-print]');if(pb){openPrint(+pb.dataset.print);return;}
+ const sb=e.target.closest('[data-slot]');if(sb){openFil(+sb.dataset.pid,+sb.dataset.slot);return;}
+ const cb=e.target.closest('[data-ctl]');if(cb){const a=cb.dataset.ctl;if(a==='stop'&&!confirm('Stop this print? It cannot be resumed.'))return;
+  const r=await fetch(`/api/printers/${cb.dataset.id}/control/${a}`,{method:'POST'});say(r.ok?a[0].toUpperCase()+a.slice(1)+' sent':'Command failed');}});
+
+/* filament editor */
+$('fmat').innerHTML=MATS.map(m=>`<option>${m}</option>`).join('');
+function openFil(p_,slot){fpid=p_;fslot=slot;const p=list.find(x=>x.id===p_),d=p.print;
+ const tray=slot===254?d.vt_tray:(d.ams?.ams||[]).flatMap(u=>(parseInt(u.id)===Math.floor(slot/4)?u.tray||[]:[])).find(x=>parseInt(x.id)===slot%4);
+ $('ftitle').textContent=`${p.name} · ${slot===254?'External spool':'AMS slot '+(slot+1)}`;
+ $('fbrand').value=p.brands?.[slot]||'';$('fmat').value=MATS.includes(tray?.tray_type)?tray.tray_type:'PLA';
+ $('fcol').value=tray?.tray_color?'#'+tray.tray_color.slice(0,6).toLowerCase():'#ffffff';$('ferr').textContent='';$('fdlg').showModal();}
+$('fcancel').onclick=()=>$('fdlg').close();
+$('fform').onsubmit=async e=>{e.preventDefault();$('fsave').disabled=true;$('ferr').textContent='';
+ try{const r=await fetch(`/api/printers/${fpid}/filament`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:fslot,brand:$('fbrand').value,material:$('fmat').value,color:$('fcol').value})});
+  if(!r.ok){$('ferr').textContent=await err(r);return;}$('fdlg').close();say('Filament saved');}catch{$('ferr').textContent='Cannot reach the Bambu Farm server.';}finally{$('fsave').disabled=false;}};
+
+/* files */
+$('upload').onclick=()=>$('ufile').click();
+async function up(fs){for(const f of fs){say('Uploading '+f.name+'…');const fd=new FormData();fd.append('file',f);
+ const r=await fetch('/api/files',{method:'POST',body:fd});if(!r.ok){say(f.name+': '+await err(r));await new Promise(s=>setTimeout(s,3500));}}await loadFiles();say('Files updated');}
+$('ufile').onchange=e=>{up([...e.target.files]);e.target.value='';};
+['dragover','dragleave','drop'].forEach(ev=>document.body.addEventListener(ev,e=>{if(view!=='files')return;e.preventDefault();
+ document.body.classList.toggle('drop',ev==='dragover');if(ev==='drop')up([...e.dataTransfer.files]);}));
+$('fgrid').onclick=async e=>{
+ const d=e.target.closest('[data-fdel]');if(d){const f=files.find(x=>x.id==d.dataset.fdel);if(!confirm(`Delete ${f.name} from the library?`))return;
+  await fetch('/api/files/'+f.id,{method:'DELETE'});await loadFiles();return;}
+ const pr=e.target.closest('[data-fprint]');if(pr){openPrint(null,+pr.dataset.fprint);return;}
+ const v=e.target.closest('[data-view]');if(v)openView(+v.dataset.view);};
+
+/* viewer */
+async function openView(fid){const f=files.find(x=>x.id===fid);$('vtitle').textContent=f.name;$('vinfo').textContent='Reading G-code…';V=null;$('vdlg').showModal();
+ const r=await fetch(`/api/files/${fid}/layers`);if(!r.ok){$('vinfo').textContent='Could not read this file.';return;}
+ V=await r.json();$('vlayer').max=Math.max(0,V.layers.length-1);$('vlayer').value=$('vlayer').max;drawV();}
+function drawV(){if(!V||!V.layers.length){$('vinfo').textContent='No extrusion moves found.';return;}
+ const c=$('vcv'),g=c.getContext('2d'),[x0,y0,x1,y1]=V.bounds,W=c.width,H=c.height,pad=16;
+ const sc=Math.min((W-2*pad)/(x1-x0||1),(H-2*pad)/(y1-y0||1));const X=x=>pad+(x-x0)*sc,Y=y=>H-pad-(y-y0)*sc;
+ const n=+$('vlayer').value,st=getComputedStyle(document.documentElement);g.clearRect(0,0,W,H);
+ for(let i=0;i<=n;i++){const s=V.layers[i].s;g.strokeStyle=st.getPropertyValue(i===n?'--accent':'--mute');g.globalAlpha=i===n?1:.3;g.lineWidth=i===n?1.6:1;g.beginPath();
+  for(let j=0;j<s.length;j+=4){g.moveTo(X(s[j]),Y(s[j+1]));g.lineTo(X(s[j+2]),Y(s[j+3]));}g.stroke();}
+ g.globalAlpha=1;$('vinfo').textContent=`Layer ${n+1} of ${V.layers.length} · Z ${V.layers[n].z} mm · top-down view, current layer highlighted`;}
+$('vlayer').oninput=drawV;$('vclose').onclick=()=>$('vdlg').close();
+
+/* print dialog */
+function slotsOf(p){const out=[],d=p.print,units=d.ams?.ams||[];
+ units.forEach(u=>{const ui=parseInt(u.id)||0;(u.tray||[]).forEach(x=>{const i=parseInt(x.id)||0;if(x.tray_type)out.push({slot:ui*4+i,label:`AMS ${units.length>1?String.fromCharCode(65+ui):''}${i+1}`,type:x.tray_type,brand:p.brands?.[ui*4+i]||''});});});
+ out.push({slot:254,label:'External spool',type:d.vt_tray?.tray_type||'',brand:p.brands?.[254]||''});return out;}
+function openPrint(p_,fid){if(!files.length){setView('files');say('Upload a sliced file first');return;}
+ $('pform').reset();$('perr').textContent='';$('pchk').innerHTML='';
+ if(p_==null){const ok=list.filter(p=>p.online&&['IDLE','FINISH'].includes(p.print.gcode_state));if(!ok.length){say('No printer is idle right now');return;}pid=ok[0].id;}else pid=p_;
+ $('pfile').innerHTML=files.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');if(fid)$('pfile').value=fid;
+ $('ptitle').textContent='Send print to '+list.find(x=>x.id===pid).name;autoSlot();$('pdlg').showModal();runCheck();}
+function autoSlot(){const p=list.find(x=>x.id===pid),f=files.find(x=>x.id==$('pfile').value),want=(f?.meta.filaments?.[0]?.type||'').toUpperCase();
+ const s=slotsOf(p);$('pslot').innerHTML=s.map(x=>`<option value="${x.slot}">${esc(x.label)} · ${x.type?esc(x.brand?x.brand+' ':'')+esc(x.type):'not set'}</option>`).join('');
+ const m=s.find(x=>x.type.toUpperCase()===want);if(m)$('pslot').value=m.slot;}
+async function runCheck(){okCheck=false;sync();const fid=$('pfile').value,slot=$('pslot').value;if(!fid||slot==='')return;
+ const r=await fetch(`/api/files/${fid}/check?printer=${pid}&slot=${slot}`);if(!r.ok){$('pchk').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;return;}const j=await r.json();
+ $('pchk').innerHTML=j.errors.map(m=>`<div class="warn">${esc(m)}</div>`).join('')+j.warnings.map(m=>`<div class="note">${esc(m)}</div>`).join('')+(j.errors.length?'':'<div class="okmsg">Matches this printer and filament.</div>');
+ okCheck=!j.errors.length;sync();}
+const sync=()=>$('pgo').disabled=!(okCheck&&$('pclear').checked);
+$('pfile').onchange=()=>{autoSlot();runCheck();};$('pslot').onchange=runCheck;$('pclear').onchange=sync;$('pcancel').onclick=()=>$('pdlg').close();
+$('pform').onsubmit=async e=>{e.preventDefault();const b=$('pgo');b.disabled=true;b.textContent='Uploading…';$('perr').textContent='';
+ const fd=new FormData();fd.set('file_id',$('pfile').value);fd.set('slot',$('pslot').value);fd.set('bed_leveling',$('plevel').checked);fd.set('confirm_clear',$('pclear').checked);
+ try{const r=await fetch(`/api/printers/${pid}/print`,{method:'POST',body:fd});if(!r.ok){$('perr').textContent=await err(r);return;}
+  const j=await r.json();$('pdlg').close();say('Print started: '+j.file);}catch{$('perr').textContent='Cannot reach the Bambu Farm server.';}finally{b.textContent='Upload and start';sync();}};
+
+function connect(){const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+ ws.onopen=()=>{$('live').textContent='Live'};ws.onmessage=e=>{list=JSON.parse(e.data);render();};
+ ws.onclose=()=>{$('live').textContent='Reconnecting…';setTimeout(connect,2000);};
+ setInterval(()=>{if(ws.readyState===1)ws.send('ping')},20000);}
+render();loadFiles();connect();
+</script></body></html>
