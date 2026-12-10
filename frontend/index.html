@@ -53,6 +53,8 @@ main{max-width:1240px;margin:auto;padding:20px}
 .warn{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
 .note{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
 .okmsg{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok)}
+.slot.nofil{border-style:dashed;border-color:var(--bad)}.slot.nofil small{color:var(--bad)}
+.warn a{color:inherit;font-weight:600}
 .tile>.warn{margin:10px 16px 0}
 .thumb{height:150px;background:var(--chip);display:flex;align-items:center;justify-content:center;color:var(--mute);font-size:13px}
 .thumb img{max-width:100%;max-height:100%;object-fit:contain}
@@ -75,6 +77,19 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:22px}
 .err{color:var(--bad);font-size:13.5px;margin:12px 0 0;min-height:18px}
 canvas{width:100%;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;margin-top:10px}
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(34px,1fr));gap:8px;margin-top:8px;max-height:150px;overflow-y:auto;padding:4px}
+.sw{aspect-ratio:1;border-radius:50%;border:1px solid var(--line);background:var(--c);cursor:pointer;padding:0}
+.sw[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:2px}
+label.mrow{display:flex;align-items:flex-start;font-weight:400;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-top:8px;cursor:pointer}
+label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{color:var(--bad)}.good{color:var(--ok)}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.tools .f{width:auto!important;margin:0!important;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.tools .f.grow{flex:1 1 180px}.tools .sp{flex:1}
+.tile.incompat{opacity:.5;filter:grayscale(.85)}.tile>.okmsg{margin:10px 16px 0}
+.banner{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:16px}
+.steps{display:flex;gap:6px;list-style:none;padding:0;margin:0 0 14px;font-size:12.5px;flex-wrap:wrap}
+.steps li{padding:3px 11px;border-radius:999px;background:var(--chip);color:var(--mute)}
+.steps li.on{background:var(--ink);color:var(--bg);font-weight:600}.steps li.done{color:var(--ok)}
 #live{position:fixed;right:16px;bottom:14px;max-width:80vw;font-size:12.5px;color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
@@ -84,8 +99,19 @@ canvas{width:100%;height:auto;background:var(--bg);border:1px solid var(--line);
 <button class="btn primary" id="add">Add printer</button>
 <button class="btn primary" id="upload" hidden>Upload files</button><input type="file" id="ufile" accept=".3mf,.gcode" multiple hidden></div></header>
 <main>
-<section id="v-printers"><div class="grid" id="grid"></div><div class="empty" id="empty" hidden><h2>No printers yet</h2><p>Add a printer with its IP, serial number and LAN access code. LAN Mode must be on.</p><button class="btn primary" onclick="openAdd()">Add your first printer</button></div></section>
-<section id="v-files" hidden><div class="grid" id="fgrid"></div><div class="empty" id="fempty" hidden><h2>No files yet</h2><p>Upload sliced files (.gcode.3mf from Bambu Studio, or .gcode). Drag them here or use Upload files.</p></div></section>
+<section id="v-printers">
+<div class="tools"><input class="f grow" id="pq" type="search" placeholder="Search name, IP, serial or job" aria-label="Search printers">
+<select class="f" id="psort" aria-label="Sort printers"><option value="name">Sort: Name</option><option value="status">Sort: Idle first</option><option value="finish">Sort: Finishing soonest</option><option value="progress">Sort: Progress</option><option value="model">Sort: Model</option></select>
+<select class="f" id="pmodel" aria-label="Filter by model"><option value="">All models</option></select>
+<select class="f" id="cfile" aria-label="Check printers against a file"><option value="">Compatible with: any file</option></select></div>
+<div class="banner" id="cbanner" hidden></div>
+<div class="grid" id="grid"></div><div class="empty" id="empty" hidden><h2>No printers yet</h2><p>Add a printer with its IP, serial number and LAN access code. LAN Mode must be on.</p><button class="btn primary" onclick="openAdd()">Add your first printer</button></div></section>
+<section id="v-files" hidden>
+<div class="tools"><input class="f grow" id="fq" type="search" placeholder="Search files" aria-label="Search files">
+<select class="f" id="fsort" aria-label="Sort files"><option value="new">Sort: Newest</option><option value="name">Sort: Name</option><option value="size">Sort: Largest</option></select>
+<select class="f" id="ffmat" aria-label="Filter by material"><option value="">All materials</option></select>
+<select class="f" id="ffmodel" aria-label="Filter by printer model"><option value="">All printer models</option></select></div>
+<div class="grid" id="fgrid"></div><div class="empty" id="fempty" hidden><h2>No files yet</h2><p>Upload sliced files (.gcode.3mf from Bambu Studio, or .gcode). Drag them here or use Upload files.</p></div></section>
 </main>
 <div id="live" role="status">Connecting…</div>
 
@@ -106,10 +132,25 @@ canvas{width:100%;height:auto;background:var(--bg);border:1px solid var(--line);
 <p class="err" id="perr" role="alert"></p>
 <div class="acts"><button type="button" class="btn" id="pcancel">Cancel</button><button class="btn primary" id="pgo" disabled>Upload and start</button></div></form></dialog>
 
+<dialog id="mdlg"><form id="mform" method="dialog"><h2 class="t" id="mtitle">Send to printers</h2>
+<ol class="steps"><li id="s1" class="on">1 Choose printers</li><li id="s2">2 Send file</li><li id="s3">3 Print</li></ol>
+<p id="msum">Checking printers…</p><div id="mlist"></div><div id="mres" aria-live="polite"></div>
+<label class="row" id="mclearw"><input type="checkbox" id="mclear">The beds on all selected printers are clear</label>
+<label class="row"><input type="checkbox" id="mlevel" checked>Level the beds first</label>
+<div id="mstag"><label class="row">Delay between printers<input type="number" id="mdelay" min="0" max="600" value="10" style="width:76px;margin:0 8px"> seconds</label>
+<label class="row"><input type="checkbox" id="mwait">Also wait until the previous printer has finished heating</label>
+<p class="sub">Printers start one after another. A short delay only spreads out the start-up surge. All of them still heat within a few minutes, so if your breaker is close to its limit, tick the wait option or use a longer delay.</p></div>
+<div class="acts"><button type="button" class="btn" id="mclose">Close</button>
+<button type="button" class="btn" id="mbSend" disabled>Send file only</button>
+<button type="button" class="btn primary" id="mbPrint" disabled>Send and print</button>
+<button type="button" class="btn primary" id="mbStart" hidden disabled>Start print</button></div></form></dialog>
 <dialog id="fdlg"><form id="fform" method="dialog"><h2 class="t" id="ftitle">Set filament</h2><p>Sets what the printer believes is loaded in this slot. It does not change the spool.</p>
-<label>Brand<input id="fbrand" maxlength="30" placeholder="Bambu Lab, eSun, Polymaker"></label>
+<label>Brand<select id="fbrand"></select></label>
+<label id="fotherw" hidden>Brand name<input id="fother" maxlength="30" placeholder="eSun, Polymaker, Sunlu"></label>
+<label>Type<select id="fline"></select></label>
 <label>Material<select id="fmat"></select></label>
-<label>Color<input type="color" id="fcol" value="#ffffff"></label>
+<label>Color <span class="sub" id="fcname"></span></label><div class="swatches" id="fsw" role="group" aria-label="Color palette"></div>
+<label>Custom color<input type="color" id="fcol" value="#ffffff"></label>
 <p class="err" id="ferr" role="alert"></p>
 <div class="acts"><button type="button" class="btn" id="fcancel">Cancel</button><button class="btn primary" id="fsave">Save filament</button></div></form></dialog>
 
@@ -135,20 +176,33 @@ const modelLabel=p=>p.model?p.model+(p.combo===true?' Combo':p.combo===false?' N
 function fil(p){const d=p.print;if(!p.online)return '';
  const now=parseInt(d.ams?.tray_now);const units=d.ams?.ams||[];
  const cell=(label,r,on,slot)=>{const ok=!!(r&&r.tray_type);const c=ok&&r.tray_color?'#'+r.tray_color.slice(0,6):'transparent';
-  const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'';
-  return `<button class="slot${on?' on':''}${ok?'':' empty'}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):'Empty'}</b><small>${esc(br||rem)}</small></button>`;};
+  const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'',sn=slot===254&&!units.length&&Number.isInteger(d.hw_switch_state)?(d.hw_switch_state&1)===1:null;
+  return `<button class="slot${on?' on':''}${ok?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):'Empty'}</b><small>${esc(sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small></button>`;};
  let h='';units.forEach(u=>{const ui=parseInt(u.id)||0,trays=u.tray||[];
   for(let i=0;i<4;i++){const r=trays.find(x=>parseInt(x.id)===i);h+=cell(units.length>1?String.fromCharCode(65+ui)+(i+1):String(i+1),r,now===ui*4+i,ui*4+i);}});
  h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil">${h}</div>`;}
+let qual={};
+const MODS={3:'Motion',5:'Main board',7:'AMS',8:'Toolhead',12:'Camera'};
+function alertsHtml(d){
+ const hx=n=>(n>>>0).toString(16).toUpperCase().padStart(8,'0');
+ const L=(d.hms||[]).filter(x=>x.attr&&x.code).map(x=>{const g=[x.attr>>>16,x.attr&0xFFFF,x.code>>>16,x.code&0xFFFF].map(n=>n.toString(16).toUpperCase().padStart(4,'0'));
+  return `${esc(MODS[x.attr>>>24]||'Printer')}: <a href="https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/${g.join('_')}" target="_blank" rel="noopener">${g.join('-')}</a>`;});
+ if(d.print_error>0){const x=hx(d.print_error);L.push(`Printer error ${x.slice(0,4)}-${x.slice(4)}`);}
+ if(+d.mc_print_error_code>0&&+d.mc_print_error_code!==d.print_error)L.push('Print error code '+esc(d.mc_print_error_code));
+ if(+d.fail_reason>0)L.push('Failure reason '+esc(d.fail_reason));
+ if(!L.length&&d.gcode_state==='FAILED')L.push('The print failed, but the printer reported no error code.');
+ return L.length?`<div class="warn">${L.join('<br>')}<br><small>Click a code for Bambu's explanation. Also check the printer screen.</small></div>`:'';}
 function tile(p){
  const d=p.print,k=cls(p),gs=d.gcode_state;
  const idle=p.online&&(gs==='IDLE'||gs==='FINISH'),active=p.online&&(gs==='RUNNING'||gs==='PAUSE'||gs==='PREPARE');
  const [label,col]=!p.online?['Offline','--off']:(STATES[gs]||[gs||'Unknown','--off']);
  const pct=p.online?(d.mc_percent||0):0,running=k==='printing';
- const e=!p.online&&p.message?`<div class="warn">${esc(p.message)}</div>`:(k==='attention'&&(d.hms||[]).length?'<div class="warn">Printer reports a warning. Check the printer screen.</div>':'');
- return `<article class="tile ${k==='off'?'off':''}" style="--c:var(${col})">
+ const e=!p.online&&p.message?`<div class="warn">${esc(p.message)}</div>`:alertsHtml(d);
+ const q=$('cfile').value&&qual[p.id];
+ const cm=q?(q.qualified?`<div class="okmsg">Can print this file · ${esc((slotsOf(p).find(s=>s.slot===q.slot)||{}).label||'slot '+q.slot)}</div>`:`<div class="warn">${esc(q.reasons.join(' '))}</div>`):'';
+ return `<article class="tile ${k==='off'?'off':''}${q&&!q.qualified?' incompat':''}" style="--c:var(${col})">
  <div class="head"><div><div class="name">${esc(p.name)}</div><div class="sub">${esc(modelLabel(p))} · ${esc(p.ip)}</div></div><span class="state"><i class="dot"></i>${label}</span></div>
- <div class="job">${p.online?esc(d.subtask_name||d.gcode_file||'No active job'):''}</div>${e}
+ <div class="job">${p.online?esc(d.subtask_name||d.gcode_file||'No active job'):''}</div>${q?cm:e}
  <div class="bedwrap"><div class="bed" style="--p:${pct}%"><i></i></div>
  <div class="meta"><span><b>${p.online?pct+'%':'–'}</b>${d.total_layer_num?` · layer ${d.layer_num||0}/${d.total_layer_num}`:''}</span><span>${running?'<b>'+eta(d.mc_remaining_time)+'</b> left':''}</span></div></div>
  <div class="temps"><div><small>Nozzle</small><span>${t(d.nozzle_temper)}${d.nozzle_target_temper>0?` <em>/${t(d.nozzle_target_temper)}</em>`:''}</span></div>
@@ -156,18 +210,48 @@ function tile(p){
  <div><small>Chamber</small><span>${t(d.chamber_temper)}</span></div></div>
  ${fil(p)}
  <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:`<button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
+const ORD={idle:0,printing:1,attention:2,off:3};
+function sortedPrinters(a,mode){const nm=(x,y)=>x.name.localeCompare(y.name,undefined,{numeric:true});
+ const by={name:nm,status:(x,y)=>ORD[cls(x)]-ORD[cls(y)]||nm(x,y),
+  finish:(x,y)=>{const r=p=>cls(p)==='printing'?(p.print.mc_remaining_time??1e9):1e10;return r(x)-r(y)||nm(x,y);},
+  progress:(x,y)=>(y.print.mc_percent||0)-(x.print.mc_percent||0)||nm(x,y),
+  model:(x,y)=>modelLabel(x).localeCompare(modelLabel(y))||nm(x,y)}[mode]||nm;
+ const cf=$('cfile').value;return [...a].sort((x,y)=>cf?((qual[y.id]?.qualified|0)-(qual[x.id]?.qualified|0))||by(x,y):by(x,y));}
+function fillSel(id,vals,first){const el=$(id),cur=el.value,key=vals.join('|');if(el.dataset.k===key)return;el.dataset.k=key;
+ el.innerHTML=`<option value="">${first}</option>`+vals.map(v=>`<option>${esc(v)}</option>`).join('');el.value=vals.includes(cur)?cur:'';}
 function render(){
  const c={all:list.length,printing:0,idle:0,attention:0,off:0};list.forEach(p=>c[cls(p)]++);
  const names={all:'All',printing:'Printing',idle:'Idle',attention:'Needs attention',off:'Offline'};
  $('chips').innerHTML=Object.keys(names).map(k=>`<button class="chip" data-f="${k}" aria-pressed="${filter===k}">${names[k]}<b>${c[k]}</b></button>`).join('');
- $('grid').innerHTML=list.filter(p=>filter==='all'||cls(p)===filter).map(tile).join('');
+ fillSel('pmodel',[...new Set(list.map(p=>p.model_short).filter(Boolean))].sort(),'All models');
+ const q=$('pq').value.trim().toLowerCase(),mf=$('pmodel').value;
+ const shown=sortedPrinters(list.filter(p=>(filter==='all'||cls(p)===filter)&&(!mf||p.model_short===mf)&&
+  (!q||[p.name,p.ip,p.serial,modelLabel(p),p.print.subtask_name].join(' ').toLowerCase().includes(q))),$('psort').value);
+ $('grid').innerHTML=shown.length||!list.length?shown.map(tile).join(''):'<p class="sub">No printers match these filters.</p>';
+ const cf=$('cfile').value,bn=$('cbanner');bn.hidden=!cf;
+ if(cf){const f=files.find(x=>x.id==cf),n=Object.values(qual).filter(x=>x.qualified).length;
+  bn.innerHTML=`<span><b>${n} of ${list.length}</b> printers can print ${esc(f?.name||'this file')} right now. The others are greyed out.</span><button class="btn sm primary" id="cgo" ${n?'':'disabled'}>Send to compatible printers</button>`;}
  $('empty').hidden=list.length>0;$('chips').hidden=!list.length||view!=='printers';}
+async function loadQual(){const cf=$('cfile').value;if(!cf){qual={};render();return;}
+ const r=await fetch(`/api/files/${cf}/qualify`);if(!r.ok||cf!==$('cfile').value)return;qual=Object.fromEntries((await r.json()).map(x=>[x.id,x]));render();}
+setInterval(()=>{if($('cfile').value&&view==='printers')loadQual();},4000);
+$('cfile').onchange=loadQual;
+['pq','psort','pmodel'].forEach(id=>$(id).addEventListener(id==='pq'?'input':'change',render));
+$('cbanner').onclick=e=>{if(e.target.id==='cgo')openMulti(+$('cfile').value);};
 function renderFiles(){
- $('fgrid').innerHTML=files.map(f=>{const m=f.meta;return `<article class="tile"><div class="thumb">${m.thumb?`<img src="/api/files/${f.id}/thumb" alt="">`:'No preview'}</div>
+ fillSel('ffmat',[...new Set(files.flatMap(f=>(f.meta.filaments||[]).map(x=>x.type)).filter(Boolean))].sort(),'All materials');
+ fillSel('ffmodel',[...new Set(files.map(f=>f.meta.model).filter(Boolean))].sort(),'All printer models');
+ const cs=$('cfile'),cur=cs.value,key=files.map(f=>f.id+f.name).join('|');
+ if(cs.dataset.k!==key){cs.dataset.k=key;cs.innerHTML='<option value="">Compatible with: any file</option>'+files.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');cs.value=files.some(f=>f.id==cur)?cur:'';}
+ const q=$('fq').value.trim().toLowerCase(),mt=$('ffmat').value,md=$('ffmodel').value,s=$('fsort').value;
+ const shown=files.filter(f=>(!q||f.name.toLowerCase().includes(q))&&(!mt||(f.meta.filaments||[]).some(x=>x.type===mt))&&(!md||f.meta.model===md))
+  .sort((a,b)=>s==='name'?a.name.localeCompare(b.name,undefined,{numeric:true}):s==='size'?b.size-a.size:b.id-a.id);
+ $('fgrid').innerHTML=shown.length||!files.length?shown.map(f=>{const m=f.meta;return `<article class="tile"><div class="thumb">${m.thumb?`<img src="/api/files/${f.id}/thumb" alt="">`:'No preview'}</div>
  <div class="fbody"><div class="name">${esc(f.name)}</div><div class="sub">${bytes(f.size)} · ${esc(m.model||'Printer unknown')}${m.nozzle?' · '+esc(m.nozzle)+' mm':''}</div>
- <div class="mats">${(m.filaments||[]).map(x=>`<span class="mat"><i style="--c:${esc(x.color||'transparent')}"></i>${esc(x.type||'?')}</span>`).join('')||'<span class="sub">Filament unknown</span>'}</div></div>
- <div class="foot"><div class="btns"><button class="btn sm" data-view="${f.id}">Preview</button><button class="btn sm primary" data-fprint="${f.id}">Print</button></div><button class="btn sm danger" data-fdel="${f.id}">Delete</button></div></article>`;}).join('');
+ <div class="mats">${(m.filaments||[]).map(x=>`<span class="mat"><i style="--c:${esc(x.color||'transparent')}"></i>${esc(x.type||'?')}</span>`).join('')||'<span class="sub">Filament unknown</span>'}${(m.filaments||[]).length>1?' <span class="sub">Needs AMS</span>':''}</div></div>
+ <div class="foot"><div class="btns"><button class="btn sm" data-view="${f.id}">Preview</button><button class="btn sm primary" data-fprint="${f.id}">Send to printers</button></div><button class="btn sm danger" data-fdel="${f.id}">Delete</button></div></article>`;}).join(''):'<p class="sub">No files match these filters.</p>';
  $('fempty').hidden=files.length>0;}
+['fq','fsort','ffmat','ffmodel'].forEach(id=>$(id).addEventListener(id==='fq'?'input':'change',renderFiles));
 function setView(v){view=v;document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',b.dataset.view===v));
  $('v-printers').hidden=v!=='printers';$('v-files').hidden=v!=='files';$('add').hidden=v!=='printers';$('upload').hidden=v!=='files';render();}
 document.querySelector('nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b)setView(b.dataset.view);};
@@ -189,15 +273,34 @@ $('grid').addEventListener('click',async e=>{
   const r=await fetch(`/api/printers/${cb.dataset.id}/control/${a}`,{method:'POST'});say(r.ok?a[0].toUpperCase()+a.slice(1)+' sent':'Command failed');}});
 
 /* filament editor */
+const GEN='Other / generic';let PAL={};fetch('/static/palettes.json').then(r=>r.json()).then(j=>PAL=j).catch(()=>{});
 $('fmat').innerHTML=MATS.map(m=>`<option>${m}</option>`).join('');
-function openFil(p_,slot){fpid=p_;fslot=slot;const p=list.find(x=>x.id===p_),d=p.print;
+const curLine=()=>PAL[$('fbrand').value]?.[$('fline').value];
+function fillLines(sel){$('fline').innerHTML=Object.keys(PAL[$('fbrand').value]).map(l=>`<option>${esc(l)}</option>`).join('');if(sel)$('fline').value=sel;fillColors();}
+function fillColors(){const L=curLine();$('fotherw').hidden=$('fbrand').value!==GEN;
+ if(L.material)$('fmat').value=L.material;$('fmat').disabled=!!L.material;
+ $('fsw').innerHTML=L.colors.map(([n,h])=>`<button type="button" class="sw" style="--c:${h}" title="${esc(n)} ${h}" aria-label="${esc(n)}" data-hex="${h}" data-name="${esc(n)}"></button>`).join('');pick($('fcol').value,'');}
+function pick(hex,name){$('fcol').value=hex.toLowerCase();$('fcname').textContent=name?`${name} ${hex.toUpperCase()}`:hex.toUpperCase();
+ document.querySelectorAll('.sw').forEach(s=>s.setAttribute('aria-pressed',s.dataset.hex.toLowerCase()===hex.toLowerCase()));}
+$('fsw').onclick=e=>{const b=e.target.closest('.sw');if(b)pick(b.dataset.hex,b.dataset.name);};
+$('fcol').oninput=()=>pick($('fcol').value,'Custom');
+$('fbrand').onchange=()=>fillLines();$('fline').onchange=fillColors;
+function openFil(p_,slot){if(!Object.keys(PAL).length){say('Palette still loading, try again');return;}
+ fpid=p_;fslot=slot;const p=list.find(x=>x.id===p_),d=p.print;
  const tray=slot===254?d.vt_tray:(d.ams?.ams||[]).flatMap(u=>(parseInt(u.id)===Math.floor(slot/4)?u.tray||[]:[])).find(x=>parseInt(x.id)===slot%4);
  $('ftitle').textContent=`${p.name} · ${slot===254?'External spool':'AMS slot '+(slot+1)}`;
- $('fbrand').value=p.brands?.[slot]||'';$('fmat').value=MATS.includes(tray?.tray_type)?tray.tray_type:'PLA';
- $('fcol').value=tray?.tray_color?'#'+tray.tray_color.slice(0,6).toLowerCase():'#ffffff';$('ferr').textContent='';$('fdlg').showModal();}
+ $('fbrand').innerHTML=Object.keys(PAL).map(b=>`<option>${esc(b)}</option>`).join('');
+ const saved=p.brands?.[slot]||'';let b=GEN,l=null;
+ for(const bb of Object.keys(PAL))if(bb!==GEN)for(const ll of Object.keys(PAL[bb]))if(saved===bb+' '+ll){b=bb;l=ll;}
+ $('fbrand').value=b;$('fother').value=b===GEN?saved:'';fillLines(l);
+ if(!l)$('fmat').value=MATS.includes(tray?.tray_type)?tray.tray_type:'PLA';
+ pick(tray?.tray_color?'#'+tray.tray_color.slice(0,6):'#ffffff','');$('ferr').textContent='';$('fdlg').showModal();}
 $('fcancel').onclick=()=>$('fdlg').close();
 $('fform').onsubmit=async e=>{e.preventDefault();$('fsave').disabled=true;$('ferr').textContent='';
- try{const r=await fetch(`/api/printers/${fpid}/filament`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot:fslot,brand:$('fbrand').value,material:$('fmat').value,color:$('fcol').value})});
+ const b=$('fbrand').value,L=curLine(),gen=b===GEN;
+ const body={slot:fslot,brand:gen?$('fother').value.trim():b+' '+$('fline').value,material:$('fmat').value,color:$('fcol').value,
+  preset:L.preset||null,nozzle_min:L.nozzle?.[0]||null,nozzle_max:L.nozzle?.[1]||null};
+ try{const r=await fetch(`/api/printers/${fpid}/filament`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(!r.ok){$('ferr').textContent=await err(r);return;}$('fdlg').close();say('Filament saved');}catch{$('ferr').textContent='Cannot reach the Bambu Farm server.';}finally{$('fsave').disabled=false;}};
 
 /* files */
@@ -210,8 +313,47 @@ $('ufile').onchange=e=>{up([...e.target.files]);e.target.value='';};
 $('fgrid').onclick=async e=>{
  const d=e.target.closest('[data-fdel]');if(d){const f=files.find(x=>x.id==d.dataset.fdel);if(!confirm(`Delete ${f.name} from the library?`))return;
   await fetch('/api/files/'+f.id,{method:'DELETE'});await loadFiles();return;}
- const pr=e.target.closest('[data-fprint]');if(pr){openPrint(null,+pr.dataset.fprint);return;}
+ const pr=e.target.closest('[data-fprint]');if(pr){openMulti(+pr.dataset.fprint);return;}
  const v=e.target.closest('[data-view]');if(v)openView(+v.dataset.view);};
+
+/* send one file to many printers: choose printers > send file > print */
+let mfid=null,mq=[],mstage='choose',msent=[];
+function mset(s){mstage=s;const n={choose:0,sent:1,done:2}[s];['s1','s2','s3'].forEach((id,i)=>$(id).className=i<n?'done':i===n?'on':'');
+ $('mbSend').hidden=$('mbPrint').hidden=s!=='choose';$('mbStart').hidden=s!=='sent';$('mclearw').hidden=s==='done';$('mstag').hidden=s==='done';$('mlevel').closest('label').hidden=s!=='choose'&&s!=='sent';}
+async function openMulti(fid){mfid=fid;msent=[];mset('choose');const f=files.find(x=>x.id===fid);
+ $('mtitle').textContent='Send '+f.name;$('msum').textContent='Checking printers…';$('mlist').innerHTML='';$('mres').innerHTML='';$('mclear').checked=false;$('mdlg').showModal();
+ let why='';try{const r=await fetch(`/api/files/${fid}/qualify`);if(r.ok)mq=await r.json();else why=await err(r)+' (HTTP '+r.status+')';}catch{why='Cannot reach the Bambu Farm server.';}
+ if(why){mq=list.map(p=>({id:p.id,name:p.name,model:p.model,qualified:false,slot:null,reasons:['Compatibility check unavailable.']}));
+  $('msum').textContent='Could not check compatibility: '+why+' Restart the Bambu Farm server so it runs the latest code.';$('mlist').innerHTML=mlistHtml();syncM();return;}
+ renderMulti();}
+function mlistHtml(){if(!mq.length)return '<p class="sub">No printers added yet.</p>';
+ return mq.map(x=>{const p=list.find(y=>y.id===x.id),ro=mstage!=='choose';
+  const info=x.qualified?'Will use '+(slotText(p,x.slots||[])||'its filament'):x.reasons.join(' ');
+  return `<label class="mrow ${x.qualified?'':'dis'}"><input type="checkbox" data-mp="${x.id}" ${x.qualified?'checked':'disabled'}${ro?' disabled':''}><span><b>${esc(x.name)}</b> <span class="sub">${esc(x.model||'')}</span><br><span class="${x.qualified?'good':'bad'}">${esc(info)}</span>${(x.warnings||[]).map(w=>`<br><span class="sub">${esc(w)}</span>`).join('')}</span></label>`;}).join('');}
+function renderMulti(){const q=mq.filter(x=>x.qualified).length;
+ $('msum').textContent=mstage==='choose'?`${q} of ${mq.length} printers can print this file now. Tick the ones to use. The rest are greyed out with the reason.`:'The file is on these printers. Confirm the beds are clear, then start the print.';
+ $('mlist').innerHTML=mlistHtml();syncM();}
+const picked=()=>[...document.querySelectorAll('[data-mp]:checked')].map(c=>+c.dataset.mp);
+function syncM(){const n=picked().length,clr=$('mclear').checked;
+ $('mbSend').disabled=!n;$('mbPrint').disabled=!n||!clr;$('mbStart').disabled=!msent.length||!clr;
+ $('mbSend').textContent=n?`Send file to ${n} printer${n>1?'s':''}`:'Send file only';$('mbPrint').textContent=n?`Send and print on ${n}`:'Send and print';
+ $('mbStart').textContent=`Start print on ${msent.length} printer${msent.length>1?'s':''}`;}
+$('mlist').onchange=syncM;$('mclear').onchange=syncM;$('mclose').onclick=()=>$('mdlg').close();$('mform').onsubmit=e=>e.preventDefault();
+const STATE_CLS={queued:'note',uploading:'note',waiting:'note',starting:'note',uploaded:'okmsg',started:'okmsg',failed:'warn'};
+function showRows(rows){$('mres').innerHTML=rows.map(x=>`<div class="${STATE_CLS[x.state]||'note'}">${esc(mq.find(m=>m.id===x.printer)?.name||x.printer)}: ${esc(x.message)}</div>`).join('');}
+async function mrun(mode){const ids=mode==='start'?msent:picked();if(!ids.length)return;
+ const targets=ids.map(id=>({printer:id,slot:-1}));
+ ['mbSend','mbPrint','mbStart'].forEach(id=>$(id).disabled=true);$('mres').innerHTML='<p class="sub">Working…</p>';
+ try{const r=await fetch(`/api/files/${mfid}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets,mode,bed_leveling:$('mlevel').checked,confirm_clear:$('mclear').checked,stagger:Math.max(0,Math.min(600,+$('mdelay').value||0)),wait_heat:$('mwait').checked})});
+  if(!r.ok){$('mres').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;syncM();return;}
+  const {job}=await r.json();let j;
+  do{await new Promise(s=>setTimeout(s,1500));j=await (await fetch('/api/jobs/'+job)).json();showRows(j.rows);}while(!j.done);
+  const ok=j.rows.filter(x=>x.state==='uploaded'||x.state==='started').map(x=>x.printer);
+  say(`${ok.length} of ${j.rows.length} succeeded`);
+  if(mode==='send'&&ok.length){msent=ok;mq=mq.filter(x=>ok.includes(x.id));mset('sent');renderMulti();}
+  else if(mode==='send')syncM();else{msent=[];mset('done');$('msum').textContent='Done.';$('mlist').innerHTML='';}
+ }catch{$('mres').innerHTML='<div class="warn">Lost contact with the Bambu Farm server.</div>';syncM();}}
+$('mbSend').onclick=()=>mrun('send');$('mbPrint').onclick=()=>mrun('print');$('mbStart').onclick=()=>mrun('start');
 
 /* viewer */
 async function openView(fid){const f=files.find(x=>x.id===fid);$('vtitle').textContent=f.name;$('vinfo').textContent='Reading G-code…';V=null;$('vdlg').showModal();
@@ -235,12 +377,12 @@ function openPrint(p_,fid){if(!files.length){setView('files');say('Upload a slic
  if(p_==null){const ok=list.filter(p=>p.online&&['IDLE','FINISH'].includes(p.print.gcode_state));if(!ok.length){say('No printer is idle right now');return;}pid=ok[0].id;}else pid=p_;
  $('pfile').innerHTML=files.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');if(fid)$('pfile').value=fid;
  $('ptitle').textContent='Send print to '+list.find(x=>x.id===pid).name;autoSlot();$('pdlg').showModal();runCheck();}
-function autoSlot(){const p=list.find(x=>x.id===pid),f=files.find(x=>x.id==$('pfile').value),want=(f?.meta.filaments?.[0]?.type||'').toUpperCase();
- const s=slotsOf(p);$('pslot').innerHTML=s.map(x=>`<option value="${x.slot}">${esc(x.label)} · ${x.type?esc(x.brand?x.brand+' ':'')+esc(x.type):'not set'}</option>`).join('');
- const m=s.find(x=>x.type.toUpperCase()===want);if(m)$('pslot').value=m.slot;}
+function autoSlot(){const p=list.find(x=>x.id===pid);
+ $('pslot').innerHTML='<option value="-1">Auto (best match)</option>'+slotsOf(p).map(x=>`<option value="${x.slot}">${esc(x.label)} · ${x.type?esc(x.brand?x.brand+' ':'')+esc(x.type):'not set'}</option>`).join('');$('pslot').value='-1';}
+const slotText=(p,sl)=>sl.map(s=>{const o=p&&slotsOf(p).find(z=>z.slot===s);return o?`${o.label} (${o.brand?o.brand+' ':''}${o.type})`:'slot '+s;}).join(' + ');
 async function runCheck(){okCheck=false;sync();const fid=$('pfile').value,slot=$('pslot').value;if(!fid||slot==='')return;
  const r=await fetch(`/api/files/${fid}/check?printer=${pid}&slot=${slot}`);if(!r.ok){$('pchk').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;return;}const j=await r.json();
- $('pchk').innerHTML=j.errors.map(m=>`<div class="warn">${esc(m)}</div>`).join('')+j.warnings.map(m=>`<div class="note">${esc(m)}</div>`).join('')+(j.errors.length?'':'<div class="okmsg">Matches this printer and filament.</div>');
+ $('pchk').innerHTML=j.errors.map(m=>`<div class="warn">${esc(m)}</div>`).join('')+j.warnings.map(m=>`<div class="note">${esc(m)}</div>`).join('')+(j.errors.length?'':`<div class="okmsg">Matches this printer. Will use: ${esc(slotText(list.find(x=>x.id===pid),j.slots))}</div>`);
  okCheck=!j.errors.length;sync();}
 const sync=()=>$('pgo').disabled=!(okCheck&&$('pclear').checked);
 $('pfile').onchange=()=>{autoSlot();runCheck();};$('pslot').onchange=runCheck;$('pclear').onchange=sync;$('pcancel').onclick=()=>$('pdlg').close();

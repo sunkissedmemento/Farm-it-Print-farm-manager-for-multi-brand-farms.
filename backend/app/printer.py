@@ -7,7 +7,7 @@ KEEP = {
     "nozzle_target_temper", "chamber_temper", "mc_percent", "mc_remaining_time",
     "subtask_name", "gcode_file", "layer_num", "total_layer_num", "ams", "hms",
     "wifi_signal", "spd_lvl", "cooling_fan_speed", "big_fan1_speed",
-    "big_fan2_speed", "print_error", "lights_report", "vt_tray", "nozzle_diameter",
+    "big_fan2_speed", "print_error", "lights_report", "vt_tray", "nozzle_diameter", "hw_switch_state", "fail_reason", "mc_print_error_code",
 }
 STALE_AFTER = 45  # seconds without a push_status = offline
 
@@ -57,6 +57,7 @@ class Printer:
         self.id, self.name, self.ip = row["id"], row["name"], row["ip"]
         self.serial, self.code = row["serial"], row["code"]
         self.data, self.last_report, self.error = {}, 0.0, "Connecting"
+        self.raw = {}  # every field the printer has sent, unfiltered (for diagnostics)
         self.lock = threading.Lock()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=f"bambufarm-{self.serial[-6:]}-{int(time.time())%10000}")
@@ -100,6 +101,7 @@ class Printer:
         if not p or p.get("command") != "push_status":
             return  # acknowledgements are not telemetry
         with self.lock:
+            self.raw.update(p)
             for k in KEEP:
                 if k not in p:
                     continue
@@ -153,8 +155,9 @@ class Printer:
                 else:
                     ot.update(nt)
 
-    def set_filament(self, slot: int, material: str, color: str) -> bool:
+    def set_filament(self, slot: int, material: str, color: str, preset=None, nmin=None, nmax=None) -> bool:
         info, lo, hi = FIL[material]
+        info, lo, hi = preset or info, nmin or lo, nmax or hi
         ams_id, tray_id = (255, 254) if slot == 254 else (slot // 4, slot % 4)
         return self.publish({"print": {"sequence_id": "40", "command": "ams_filament_setting",
             "ams_id": ams_id, "tray_id": tray_id, "tray_color": color.lstrip("#").upper()[:6] + "FF",

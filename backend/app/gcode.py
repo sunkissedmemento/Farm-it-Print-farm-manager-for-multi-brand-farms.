@@ -35,7 +35,8 @@ def read_meta(path: Path, thumb_to: Path | None = None) -> dict:
                 plate = next((p for p in root.findall("plate") if any(
                     x.get("key") == "index" and x.get("value") == num for x in p.findall("metadata"))), root.find("plate"))
                 for f in (plate.findall("filament") if plate is not None else []):
-                    m["filaments"].append({"type": f.get("type"), "color": (f.get("color") or "")[:7]})
+                    m["filaments"].append({"type": f.get("type"), "color": (f.get("color") or "")[:7],
+                                       "id": int(f.get("id") or len(m["filaments"]) + 1)})
             if thumb_to and f"Metadata/plate_{num}.png" in names:
                 thumb_to.write_bytes(z.read(f"Metadata/plate_{num}.png")); m["thumb"] = True
     else:
@@ -50,8 +51,8 @@ def read_meta(path: Path, thumb_to: Path | None = None) -> dict:
         types = [t for t in (g("filament_type") or "").split(";") if t.strip()]
         cols = (g("filament_colour") or "").split(";")
         used = {t.strip() for t in types}
-        m["filaments"] = [{"type": t.strip(), "color": (cols[i] if i < len(cols) else "")[:7]}
-                          for i, t in enumerate(types)] if len(used) == 1 else [{"type": t.strip(), "color": ""} for t in types]
+        m["filaments"] = [{"type": t.strip(), "color": (cols[i] if i < len(cols) and len(used) == 1 else "")[:7], "id": i + 1}
+                          for i, t in enumerate(types)]
         m["filaments"] = m["filaments"][:1] if len(used) == 1 else m["filaments"]
     return m
 
@@ -65,10 +66,32 @@ def slot_tray(d, slot):
     return None
 
 
-def check(meta, pr, slot):
-    errs, warns = [], []
+def _rgb(c):
+    c = (c or "").lstrip("#")[:6]
+    try: return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4)) if len(c) == 6 else None
+    except ValueError: return None
+
+
+def _dist(a, b):
+    a, b = _rgb(a), _rgb(b)
+    return sum(abs(x - y) for x, y in zip(a, b)) if a and b else 0
+
+
+COLOR_OK = 90  # total channel difference still treated as "the same colour"
+
+
+def filament_sensor(d):
+    """True/False from the printer's filament switch, None if not reported. Field meaning is unverified."""
+    v = d.get("hw_switch_state")
+    return bool(v & 1) if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def check(meta, pr, slot=-1):
+    """Can this printer print this file? slot=-1 picks slots automatically:
+    material must match; prefer a slot in the file's colour; AMS slots before the external spool."""
     if not pr["online"]:
-        return {"errors": ["Printer is offline."], "warnings": []}
+        return {"errors": ["Printer is offline."], "warnings": [], "slots": []}
+    errs, warns, slots = [], [], []
     d, pm, fm = pr["print"], pr.get("model_short"), meta.get("model")
     if not fm: errs.append("This file doesn't say which printer it was sliced for, so it can't be checked.")
     elif not pm: errs.append("This printer's model isn't recognised, so the file can't be checked against it.")
@@ -79,22 +102,38 @@ def check(meta, pr, slot):
     except ValueError:
         pass
     fl = meta.get("filaments") or []
-    if not fl: errs.append("Can't read the filament type from this file.")
-    elif len(fl) > 1: errs.append("This file uses several filaments. Multi-colour printing from the farm isn't supported yet.")
+    units = (d.get("ams") or {}).get("ams") or []
+    trays = [(s, slot_tray(d, s) or {}) for s in loaded_slots(d)]
+    if not fl:
+        errs.append("Can't read the filament type from this file.")
+    elif len(fl) > 1 and not units:
+        errs.append(f"This file uses {len(fl)} filaments and needs an AMS. This printer only has the external spool.")
     else:
-        want = (fl[0].get("type") or "").upper()
-        tray = slot_tray(d, slot) or {}
-        have = (tray.get("tray_type") or "").upper()
-        if not have: errs.append("The chosen slot has no filament set. Click the slot on the printer card to set its material.")
-        elif have != want: errs.append(f"File needs {want}, but the chosen slot holds {have}.")
-        else:
-            try:
-                a, b = fl[0].get("color", "")[1:7], (tray.get("tray_color") or "")[:6]
-                if len(a) == 6 and len(b) == 6 and sum(abs(int(a[i:i+2], 16) - int(b[i:i+2], 16)) for i in (0, 2, 4)) > 200:
-                    warns.append("The file's colour differs from the loaded spool.")
-            except ValueError:
-                pass
-    return {"errors": errs, "warnings": warns}
+        used = set()
+        for f in fl:
+            want, col = (f.get("type") or "").upper(), f.get("color", "")
+            if len(fl) == 1 and slot != -1:  # manual choice
+                tray = slot_tray(d, slot) or {}
+                have = (tray.get("tray_type") or "").upper()
+                if not have: errs.append("The chosen slot has no filament set. Click the slot on the printer card to set its material.")
+                elif have != want: errs.append(f"File needs {want}, but the chosen slot holds {have}.")
+                else:
+                    slots.append(slot)
+                    if _dist(col, tray.get("tray_color")) > COLOR_OK: warns.append("The file's colour differs from the loaded spool.")
+                continue
+            cands = [(s, t) for s, t in trays if (t.get("tray_type") or "").upper() == want
+                     and s not in used and (s != 254 or len(fl) == 1)]
+            if not cands:
+                have = sorted({(t.get("tray_type") or "").upper() for _, t in trays})
+                errs.append(f"No {want} filament is loaded" + (f" (loaded: {', '.join(have)})." if have else ". Set the filament in a slot first."))
+                continue
+            best = min(cands, key=lambda c: (_dist(col, c[1].get("tray_color")) > COLOR_OK, c[0] == 254, _dist(col, c[1].get("tray_color"))))
+            if _dist(col, best[1].get("tray_color")) > COLOR_OK:
+                warns.append(f"No {want} spool in the file's colour. Using the closest one.")
+            used.add(best[0]); slots.append(best[0])
+        if 254 in slots and not units and filament_sensor(d) is False:
+            warns.append("The printer's sensor does not detect filament in the external spool.")
+    return {"errors": errs, "warnings": warns, "slots": [] if errs else slots}
 
 
 def layers(path: Path, plate: str | None, cap=80000):
@@ -143,3 +182,14 @@ def layers(path: Path, plate: str | None, cap=80000):
     xs = [v for L in out for v in L["s"][0::2]] or [0, 1]
     ys = [v for L in out for v in L["s"][1::2]] or [0, 1]
     return {"bounds": [min(xs), min(ys), max(xs), max(ys)], "layers": out}
+
+
+def loaded_slots(d):
+    """Global slot numbers that have a filament type set (AMS first, then external)."""
+    out = []
+    for u in (d.get("ams") or {}).get("ams", []):
+        ui = int(u.get("id", 0))
+        out += [ui * 4 + int(t.get("id", 0)) for t in u.get("tray", []) if t.get("tray_type")]
+    if (d.get("vt_tray") or {}).get("tray_type"):
+        out.append(254)
+    return out
