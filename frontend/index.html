@@ -186,13 +186,16 @@ function fil(p){const d=p.print;if(!p.online)return '';
  const units=d.ams?.ams||[];const printing=['RUNNING','PAUSE','PREPARE'].includes(d.gcode_state);
  let now=parseInt(d.ams?.tray_now);if(!(now===254||(now>=0&&now<16)))now=NaN;  // 254 = external spool, 255/missing = nothing loaded
  const act=printing?(Number.isNaN(now)?(units.length?NaN:254):now):NaN;  // a printer without an AMS can only print from the external spool
- const cell=(label,r,on,slot)=>{const ok=!!(r&&r.tray_type);const c=ok&&r.tray_color?'#'+r.tray_color.slice(0,6):'transparent';
-  const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'',sn=slot===254&&!units.length&&Number.isInteger(d.hw_switch_state)?(d.hw_switch_state&1)===1:null;
+ const cell=(label,r,on,slot)=>{const pr=slotPresent(d,slot),ok=!!(r&&r.tray_type)&&pr!==false,unk=pr===true&&!(r&&r.tray_type);const c=ok&&r.tray_color?'#'+r.tray_color.slice(0,6):'transparent';
+  const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'',sn=slot===254?pr:null;
   const use=act===slot;
-  return `<button class="slot${use?' use':on&&!printing?' on':''}${ok?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):'Empty'}</b><small>${use?'In use':esc(sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small></button>`;};
+  return `<button class="slot${use?' use':on&&!printing?' on':''}${ok||unk?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):unk?'Spool':'Empty'}</b><small>${use?'In use':esc(unk?'Set material':sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small></button>`;};
  let h='';units.forEach(u=>{const ui=parseInt(u.id)||0,trays=u.tray||[];
   for(let i=0;i<4;i++){const r=trays.find(x=>parseInt(x.id)===i);h+=cell(units.length>1?String.fromCharCode(65+ui)+(i+1):String(i+1),r,now===ui*4+i,ui*4+i);}});
  h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil${Number.isNaN(act)?'':' busy'}">${h}</div>`;}
+const slotPresent=(d,slot)=>{const a=d.ams||{};
+ if(slot===254)return (a.ams||[]).length||!Number.isInteger(d.hw_switch_state)?null:(d.hw_switch_state&1)===1;
+ const n=parseInt(a.tray_exist_bits,16);return isNaN(n)?null:Math.floor(n/2**slot)%2===1;};
 let qual={};
 const ready=p=>p.online&&(['IDLE','FINISH'].includes(p.print.gcode_state)||(p.print.gcode_state==='FAILED'&&!!p.acked));
 const MODS={3:'Motion',5:'Main board',7:'AMS',8:'Toolhead',12:'Camera'};
@@ -391,8 +394,8 @@ $('vlayer').oninput=drawV;$('vclose').onclick=()=>$('vdlg').close();
 
 /* print dialog */
 function slotsOf(p){const out=[],d=p.print,units=d.ams?.ams||[];
- units.forEach(u=>{const ui=parseInt(u.id)||0;(u.tray||[]).forEach(x=>{const i=parseInt(x.id)||0;if(x.tray_type)out.push({slot:ui*4+i,label:`AMS ${units.length>1?String.fromCharCode(65+ui):''}${i+1}`,type:x.tray_type,brand:p.brands?.[ui*4+i]||''});});});
- out.push({slot:254,label:'External spool',type:d.vt_tray?.tray_type||'',brand:p.brands?.[254]||''});return out;}
+ units.forEach(u=>{const ui=parseInt(u.id)||0;(u.tray||[]).forEach(x=>{const i=parseInt(x.id)||0;if(x.tray_type&&slotPresent(d,ui*4+i)!==false)out.push({slot:ui*4+i,label:`AMS ${units.length>1?String.fromCharCode(65+ui):''}${i+1}`,type:x.tray_type,brand:p.brands?.[ui*4+i]||''});});});
+ if(d.vt_tray?.tray_type&&slotPresent(d,254)!==false)out.push({slot:254,label:'External spool',type:d.vt_tray?.tray_type||'',brand:p.brands?.[254]||''});return out;}
 function openPrint(p_,fid){if(!files.length){setView('files');say('Upload a sliced file first');return;}
  $('pform').reset();$('perr').textContent='';$('pchk').innerHTML='';
  if(p_==null){const ok=list.filter(ready);if(!ok.length){say('No printer is idle right now');return;}pid=ok[0].id;}else pid=p_;

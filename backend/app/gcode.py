@@ -1,5 +1,5 @@
 """Read metadata from .gcode.3mf / .gcode, build a layer preview, check printer + filament match."""
-import io, json, re, xml.etree.ElementTree as ET, zipfile
+import io, json, os, re, xml.etree.ElementTree as ET, zipfile
 from pathlib import Path
 
 
@@ -77,6 +77,8 @@ def _dist(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) if a and b else 0
 
 
+# The printer's filament switch only drives the external spool check. Set BAMBUFARM_SENSOR_BLOCKS=0 if it misreports.
+SENSOR_BLOCKS = os.environ.get("BAMBUFARM_SENSOR_BLOCKS", "1") != "0"
 COLOR_OK = 90  # total channel difference still treated as "the same colour"
 
 
@@ -84,6 +86,18 @@ def filament_sensor(d):
     """True/False from the printer's filament switch, None if not reported. Field meaning is unverified."""
     v = d.get("hw_switch_state")
     return bool(v & 1) if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def slot_present(d, slot):
+    """Is a spool physically there? AMS: ams.tray_exist_bits (what Bambu Studio uses).
+    External spool: the filament switch, only on printers without an AMS. None = unknown."""
+    ams = d.get("ams") or {}
+    if slot == 254:
+        return None if ams.get("ams") else filament_sensor(d)
+    try:
+        return bool(int(ams.get("tray_exist_bits"), 16) >> slot & 1)
+    except (TypeError, ValueError):
+        return None
 
 
 def check(meta, pr, slot=-1):
@@ -115,7 +129,8 @@ def check(meta, pr, slot=-1):
             if len(fl) == 1 and slot != -1:  # manual choice
                 tray = slot_tray(d, slot) or {}
                 have = (tray.get("tray_type") or "").upper()
-                if not have: errs.append("The chosen slot has no filament set. Click the slot on the printer card to set its material.")
+                if slot_present(d, slot) is False and (slot != 254 or SENSOR_BLOCKS): errs.append("No spool is detected in the chosen slot.")
+                elif not have: errs.append("The chosen slot has no filament set. Click the slot on the printer card to set its material.")
                 elif have != want: errs.append(f"File needs {want}, but the chosen slot holds {have}.")
                 else:
                     slots.append(slot)
@@ -125,7 +140,11 @@ def check(meta, pr, slot=-1):
                      and s not in used and (s != 254 or len(fl) == 1)]
             if not cands:
                 have = sorted({(t.get("tray_type") or "").upper() for _, t in trays})
-                errs.append(f"No {want} filament is loaded" + (f" (loaded: {', '.join(have)})." if have else ". Set the filament in a slot first."))
+                unk = [s for s in range(16) if slot_present(d, s) is True and not (slot_tray(d, s) or {}).get("tray_type")]
+                ext_off = (d.get("vt_tray") or {}).get("tray_type") and SENSOR_BLOCKS and slot_present(d, 254) is False
+                errs.append(f"No {want} filament is loaded" + (f" (loaded: {', '.join(have)})." if have else ".")
+                            + (f" Slots with a spool but no material set: {', '.join(str(s + 1) for s in unk)}." if unk else "")
+                            + (" The external spool's sensor reports no filament." if ext_off else ""))
                 continue
             # any slot holding the right material is fine. Prefer one in the file's colour; otherwise the closest colour; AMS before external on ties.
             def rank(c):
@@ -189,11 +208,13 @@ def layers(path: Path, plate: str | None, cap=80000):
 
 
 def loaded_slots(d):
-    """Global slot numbers that have a filament type set (AMS first, then external)."""
+    """Slots that hold a spool with a known material. AMS slots must be present in tray_exist_bits."""
     out = []
     for u in (d.get("ams") or {}).get("ams", []):
         ui = int(u.get("id", 0))
-        out += [ui * 4 + int(t.get("id", 0)) for t in u.get("tray", []) if t.get("tray_type")]
-    if (d.get("vt_tray") or {}).get("tray_type"):
+        for t in u.get("tray", []):
+            s = ui * 4 + int(t.get("id", 0))
+            if t.get("tray_type") and slot_present(d, s) is not False: out.append(s)
+    if (d.get("vt_tray") or {}).get("tray_type") and not (SENSOR_BLOCKS and slot_present(d, 254) is False):
         out.append(254)
     return out
