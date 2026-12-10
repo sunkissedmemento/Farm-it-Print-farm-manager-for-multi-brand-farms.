@@ -225,6 +225,16 @@ def file_check(fid: int, printer: int, slot: int):
 
 
 def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True, on_progress=None) -> str:
+    p = get_printer(pid)
+    if not p.job_lock.acquire(blocking=False):
+        raise HTTPException(409, "This printer is already handling a Farm-it upload or print-start request.")
+    try:
+        return _start_locked(pid, f, slot, bed_leveling, upload, start, on_progress)
+    finally:
+        p.job_lock.release()
+
+
+def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None) -> str:
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
     if not s["online"]: raise HTTPException(409, "Printer is offline.")
     if not startable(pid, s["print"].get("gcode_state")):
@@ -246,7 +256,15 @@ def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, star
                "task_id": "0", "subtask_id": "0", "subtask_name": base, "url": f"file:///sdcard/{name}",
                "timelapse": False, "bed_leveling": bed_leveling, "flow_cali": False, "vibration_cali": True,
                "layer_inspect": False, "bed_type": "auto", "use_ams": use_ams, "ams_mapping": mapping}
+        # For conventional four-slot units, include the newer mapping as well.
+        if use_ams and all(0 <= s < 16 for s in slots):
+            cmd["ams_mapping2"] = [
+                {"ams_id": s // 4, "slot_id": s % 4} if s >= 0
+                else {"ams_id": 255, "slot_id": 255} for s in mapping
+            ]
     else:
+        if start and any(s != 254 for s in slots):
+            raise HTTPException(409, "Raw G-code cannot guarantee the selected AMS mapping. Export a sliced .gcode.3mf for automatic AMS printing.")
         cmd = {"command": "gcode_file", "param": f"/sdcard/{name}"}
     if upload:
         try:
@@ -254,6 +272,16 @@ def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, star
         except Exception as e:
             raise HTTPException(502, f"Upload to printer failed: {e}")
     if start:
+        s = snap(p)
+        if not s["online"] or not startable(pid, s["print"].get("gcode_state")):
+            raise HTTPException(409, "Printer is no longer ready to start this print.")
+        # Only preload single-filament jobs using a conventional AMS tray.
+        # Upload-only operations must not move or heat the printer.
+        if meta["kind"] == "3mf" and len(slots) == 1 and slots[0] != 254:
+            try:
+                p.ensure_ams_loaded(slots[0], allow_failed=(pid in acked))
+            except (RuntimeError, ValueError) as e:
+                raise HTTPException(409, f"Print not started: {e}") from e
         cmd["sequence_id"] = "20"
         print(f"[start] {p.name}: {json.dumps(cmd)}", flush=True)  # exact command, for diagnosing printer errors
         if not p.publish({"print": cmd}): raise HTTPException(502, "The start command could not be sent.")
