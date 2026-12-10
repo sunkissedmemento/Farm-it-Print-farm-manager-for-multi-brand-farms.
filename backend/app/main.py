@@ -22,10 +22,19 @@ layer_cache: dict[int, dict] = {}
 for r in db.execute("SELECT * FROM slot_meta"):
     brands.setdefault(r["pid"], {})[r["slot"]] = r["brand"]
 SAFE_STATES = ("IDLE", "FINISH")
+acked: set[int] = set()  # printers whose FAILED state an operator has cleared (in memory; resets on restart)
+
+
+def startable(pid: int, state) -> bool:
+    """IDLE/FINISH, or FAILED once the operator has pressed Collected."""
+    return state in SAFE_STATES or (state == "FAILED" and pid in acked)
 
 
 def snap(p):
-    s = p.snapshot(); s["brands"] = brands.get(p.id, {}); return s
+    s = p.snapshot(); s["brands"] = brands.get(p.id, {})
+    if s["online"] and s["print"].get("gcode_state") != "FAILED": acked.discard(p.id)  # new job/state: ack no longer applies
+    s["acked"] = p.id in acked
+    return s
 
 
 def snapshots(): return [snap(p) for p in printers.values()]
@@ -121,6 +130,25 @@ def control(pid: int, action: str):
     return {"ok": True}
 
 
+@app.post("/api/printers/{pid}/collected")
+def collected(pid: int):
+    """Operator confirms the failed print/part is dealt with. Farm-side only: the printer keeps reporting FAILED."""
+    p = get_printer(pid); s = snap(p)
+    if not s["online"]: raise HTTPException(409, "Printer is offline.")
+    if s["print"].get("gcode_state") != "FAILED": raise HTTPException(409, "Nothing to clear: the printer is not in a failed state.")
+    acked.add(pid)
+    return {"ok": True}
+
+
+@app.post("/api/printers/collected-all")
+def collected_all():
+    n = 0
+    for p in printers.values():
+        s = snap(p)
+        if s["online"] and s["print"].get("gcode_state") == "FAILED" and p.id not in acked: acked.add(p.id); n += 1
+    return {"ok": True, "cleared": n}
+
+
 class FilamentIn(BaseModel):
     slot: int
     brand: str = Field("", max_length=40)
@@ -135,8 +163,8 @@ class FilamentIn(BaseModel):
 def set_filament(pid: int, b: FilamentIn):
     p = get_printer(pid); s = p.snapshot()
     if not s["online"]: raise HTTPException(409, "Printer is offline.")
-    if s["print"].get("gcode_state") not in SAFE_STATES:
-        raise HTTPException(409, "Printer must be idle or finished to change filament settings.")
+    if not startable(pid, s["print"].get("gcode_state")):
+        raise HTTPException(409, "Printer must be idle or finished to change filament settings. If it shows Failed, press Collected first.")
     if b.material not in FIL or not (b.slot == 254 or 0 <= b.slot < 16):
         raise HTTPException(400, "Unknown material or slot")
     if not p.set_filament(b.slot, b.material, b.color, b.preset, b.nozzle_min, b.nozzle_max): raise HTTPException(502, "Command could not be sent.")
@@ -196,29 +224,38 @@ def file_check(fid: int, printer: int, slot: int):
     return gcode.check(json.loads(get_file(fid)["meta"]), snap(get_printer(printer)), slot)
 
 
-def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True) -> str:
+def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True, on_progress=None) -> str:
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
     if not s["online"]: raise HTTPException(409, "Printer is offline.")
-    if s["print"].get("gcode_state") not in SAFE_STATES:
-        raise HTTPException(409, "Printer must be idle or finished to start a print.")
+    if not startable(pid, s["print"].get("gcode_state")):
+        raise HTTPException(409, "Printer must be idle or finished to start a print. If it shows Failed, press Collected first.")
     res = gcode.check(meta, s, slot)
     if res["errors"]: raise HTTPException(409, " ".join(res["errors"]))
+    # Slots the check resolved, one per filament in the file (Auto picks them, a manual choice is kept).
+    slots = res["slots"]
+    if not slots: raise HTTPException(409, "No suitable filament slot was found.")
     name = f["name"]; base = re.sub(r"(\.gcode)?\.(3mf|gcode)$", "", name, flags=re.I)
     if meta["kind"] == "3mf":
-        use_ams = slot != 254
+        use_ams = any(s != 254 for s in slots)
+        mapping = []  # external spool / no AMS: nothing to map, so send no AMS mapping at all
+        if use_ams:  # ams_mapping is indexed by the file's filament id - 1; -1 = filament not used
+            fids = [int(x.get("id") or i + 1) for i, x in enumerate(meta["filaments"])]
+            mapping = [-1] * max(fids)
+            for fid_, sl in zip(fids, slots): mapping[fid_ - 1] = sl
         cmd = {"command": "project_file", "param": meta["plate"], "project_id": "0", "profile_id": "0",
                "task_id": "0", "subtask_id": "0", "subtask_name": base, "url": f"file:///sdcard/{name}",
                "timelapse": False, "bed_leveling": bed_leveling, "flow_cali": False, "vibration_cali": True,
-               "layer_inspect": False, "bed_type": "auto", "use_ams": use_ams, "ams_mapping": [slot] if use_ams else []}
+               "layer_inspect": False, "bed_type": "auto", "use_ams": use_ams, "ams_mapping": mapping}
     else:
         cmd = {"command": "gcode_file", "param": f"/sdcard/{name}"}
     if upload:
         try:
-            with open(fpath(f), "rb") as fh: p.upload(fh, name)
+            with open(fpath(f), "rb") as fh: p.upload(fh, name, on_progress)
         except Exception as e:
             raise HTTPException(502, f"Upload to printer failed: {e}")
     if start:
         cmd["sequence_id"] = "20"
+        print(f"[start] {p.name}: {json.dumps(cmd)}", flush=True)  # exact command, for diagnosing printer errors
         if not p.publish({"print": cmd}): raise HTTPException(502, "The start command could not be sent.")
     return name
 
@@ -238,8 +275,10 @@ def qualify(fid: int):
         s = snap(p); d = s["print"]
         row = {"id": p.id, "name": p.name, "model": s["model"], "qualified": False, "slot": None, "reasons": []}
         if not s["online"]: row["reasons"] = ["Offline."]
-        elif d.get("gcode_state") not in SAFE_STATES:
-            row["reasons"] = [f"Busy ({d.get('gcode_state', 'unknown')}). Must be idle or finished."]
+        elif not startable(p.id, d.get("gcode_state")):
+            st = d.get("gcode_state", "unknown")
+            row["reasons"] = ["Failed. Press Collected on the printer card first." if st == "FAILED"
+                              else f"Busy ({st}). Must be idle or finished."]
         else:
             best = None
             for sl in gcode.loaded_slots(d):
@@ -305,15 +344,16 @@ def _heat_done(pid: int, started_at: float) -> bool:
 
 def _run_job(job: dict, f, b: ManyIn):
     rows = job["rows"]
-    def setrow(pid, state, msg=""): rows[pid].update(state=state, message=msg)
+    def setrow(pid, state, msg="", progress=None): rows[pid].update(state=state, message=msg, progress=progress)
     def fail(pid, e): setrow(pid, "failed", str(e.detail) if isinstance(e, HTTPException) else str(e))
     try:
         targets = list({t.printer: t for t in b.targets}.values())
         def upload(t):
-            setrow(t.printer, "uploading", "Uploading…")
+            setrow(t.printer, "uploading", "Uploading…", 0)
+            def prog(sent, total): setrow(t.printer, "uploading", "Uploading…", min(99, int(sent * 100 / total)))
             try:
-                _start(t.printer, f, t.slot, b.bed_leveling, upload=True, start=False)
-                setrow(t.printer, "uploaded", "File is on the printer"); return t
+                _start(t.printer, f, t.slot, b.bed_leveling, upload=True, start=False, on_progress=prog)
+                setrow(t.printer, "uploaded", "File is on the printer", 100); return t
             except Exception as e:
                 fail(t.printer, e)
         if b.mode == "start": ready = targets
@@ -341,12 +381,12 @@ def _run_job(job: dict, f, b: ManyIn):
                     if stop: setrow(t.printer, "failed", stop); continue
                 if b.stagger:
                     for left in range(b.stagger, 0, -1):
-                        setrow(t.printer, "waiting", f"Starting in {left}s"); time.sleep(1)
+                        setrow(t.printer, "waiting", f"Starting in {left}s", int((b.stagger - left) * 100 / b.stagger)); time.sleep(1)
             try:
                 _start(t.printer, f, t.slot, b.bed_leveling, upload=False, start=True)
                 setrow(t.printer, "starting", "Command sent, waiting for the printer to begin…")
                 if _started(t.printer):
-                    setrow(t.printer, "started", "Print started"); prev, prev_at = t.printer, time.time()
+                    setrow(t.printer, "started", "Print started", 100); prev, prev_at = t.printer, time.time()
                 else:
                     codes = _hms_codes(t.printer)
                     setrow(t.printer, "failed", "Command sent, but the printer did not start printing. Check its screen."

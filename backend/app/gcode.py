@@ -107,7 +107,7 @@ def check(meta, pr, slot=-1):
     if not fl:
         errs.append("Can't read the filament type from this file.")
     elif len(fl) > 1 and not units:
-        errs.append(f"This file uses {len(fl)} filaments and needs an AMS. This printer only has the external spool.")
+        errs.append(f"This file uses {len(fl)} filaments and needs an AMS, but this printer has none (external spool only).")
     else:
         used = set()
         for f in fl:
@@ -127,7 +127,11 @@ def check(meta, pr, slot=-1):
                 have = sorted({(t.get("tray_type") or "").upper() for _, t in trays})
                 errs.append(f"No {want} filament is loaded" + (f" (loaded: {', '.join(have)})." if have else ". Set the filament in a slot first."))
                 continue
-            best = min(cands, key=lambda c: (_dist(col, c[1].get("tray_color")) > COLOR_OK, c[0] == 254, _dist(col, c[1].get("tray_color"))))
+            # any slot holding the right material is fine. Prefer one in the file's colour; otherwise the closest colour; AMS before external on ties.
+            def rank(c):
+                d_ = _dist(col, c[1].get("tray_color")); bad = d_ > COLOR_OK
+                return (bad, d_ if bad else 0, c[0] == 254, c[0])
+            best = min(cands, key=rank)
             if _dist(col, best[1].get("tray_color")) > COLOR_OK:
                 warns.append(f"No {want} spool in the file's colour. Using the closest one.")
             used.add(best[0]); slots.append(best[0])

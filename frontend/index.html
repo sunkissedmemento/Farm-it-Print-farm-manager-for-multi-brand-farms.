@@ -46,9 +46,16 @@ main{max-width:1240px;margin:auto;padding:20px}
 .slot{flex:1 0 56px;min-width:56px;border:1px solid var(--line);background:none;border-radius:8px;padding:6px;text-align:center;font-size:12px;cursor:pointer}
 .slot i{display:block;height:14px;border-radius:4px;background:var(--c);border:1px solid var(--line);margin-bottom:4px}
 .slot span{display:block;color:var(--mute)}.slot b{display:block;font-weight:600}.slot small{display:block;color:var(--mute);min-height:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.slot.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.slot.empty{opacity:.55}
+.slot.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.slot.use{border-color:var(--run);box-shadow:0 0 0 2px var(--run);background:color-mix(in srgb,var(--run) 12%,transparent)}
+.slot.use small{color:var(--run);font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+.fil.busy .slot:not(.use){opacity:.55}.slot.empty{opacity:.55}
 .foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--line);margin-top:auto}
 .btns{display:flex;gap:6px;flex-wrap:wrap}
+.prow .ptop{display:flex;justify-content:space-between;gap:10px}.prow .ptop span{text-align:right}
+.pbar{height:6px;border-radius:99px;background:color-mix(in srgb,currentColor 18%,transparent);margin-top:7px;overflow:hidden}
+.pbar>i{display:block;height:100%;background:currentColor;border-radius:99px;transition:width .5s ease}
+.pbar.ind>i{width:35%;animation:pind 1.2s ease-in-out infinite}@keyframes pind{0%{margin-left:-35%}100%{margin-left:100%}}
 .warn,.note,.okmsg{margin:8px 0 0;padding:8px 10px;border-radius:8px;font-size:13px}
 .warn{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
 .note{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
@@ -96,6 +103,7 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <header><div class="bar"><h1>Bambu Farm</h1>
 <nav role="tablist"><button class="tab" role="tab" data-view="printers" aria-selected="true">Printers</button><button class="tab" role="tab" data-view="files" aria-selected="false">Files</button></nav>
 <div class="chips" id="chips" role="group" aria-label="Filter printers"></div>
+<button class="btn" id="clearall" hidden title="Mark every failed printer as collected">Clear all failed</button>
 <button class="btn primary" id="add">Add printer</button>
 <button class="btn primary" id="upload" hidden>Upload files</button><input type="file" id="ufile" accept=".3mf,.gcode" multiple hidden></div></header>
 <main>
@@ -171,19 +179,25 @@ const bytes=n=>n>1e6?(n/1e6).toFixed(1)+' MB':Math.round(n/1e3)+' KB';
 const err=async r=>{const j=await r.json().catch(()=>({}));return typeof j.detail==='string'?j.detail:'Request failed.';};
 function cls(p){if(!p.online)return 'off';const s=p.print.gcode_state;
  if(s==='RUNNING'||s==='PREPARE')return 'printing';
+ if(s==='FAILED'&&p.acked)return 'idle';
  if(s==='FAILED'||s==='PAUSE'||p.print.print_error>0||(p.print.hms||[]).length)return 'attention';return 'idle';}
 const modelLabel=p=>p.model?p.model+(p.combo===true?' Combo':p.combo===false?' Non Combo':''):'Unknown model';
 function fil(p){const d=p.print;if(!p.online)return '';
- const now=parseInt(d.ams?.tray_now);const units=d.ams?.ams||[];
+ const units=d.ams?.ams||[];const printing=['RUNNING','PAUSE','PREPARE'].includes(d.gcode_state);
+ let now=parseInt(d.ams?.tray_now);if(!(now===254||(now>=0&&now<16)))now=NaN;  // 254 = external spool, 255/missing = nothing loaded
+ const act=printing?(Number.isNaN(now)?(units.length?NaN:254):now):NaN;  // a printer without an AMS can only print from the external spool
  const cell=(label,r,on,slot)=>{const ok=!!(r&&r.tray_type);const c=ok&&r.tray_color?'#'+r.tray_color.slice(0,6):'transparent';
   const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'',sn=slot===254&&!units.length&&Number.isInteger(d.hw_switch_state)?(d.hw_switch_state&1)===1:null;
-  return `<button class="slot${on?' on':''}${ok?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):'Empty'}</b><small>${esc(sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small></button>`;};
+  const use=act===slot;
+  return `<button class="slot${use?' use':on&&!printing?' on':''}${ok?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):'Empty'}</b><small>${use?'In use':esc(sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small></button>`;};
  let h='';units.forEach(u=>{const ui=parseInt(u.id)||0,trays=u.tray||[];
   for(let i=0;i<4;i++){const r=trays.find(x=>parseInt(x.id)===i);h+=cell(units.length>1?String.fromCharCode(65+ui)+(i+1):String(i+1),r,now===ui*4+i,ui*4+i);}});
- h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil">${h}</div>`;}
+ h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil${Number.isNaN(act)?'':' busy'}">${h}</div>`;}
 let qual={};
+const ready=p=>p.online&&(['IDLE','FINISH'].includes(p.print.gcode_state)||(p.print.gcode_state==='FAILED'&&!!p.acked));
 const MODS={3:'Motion',5:'Main board',7:'AMS',8:'Toolhead',12:'Camera'};
-function alertsHtml(d){
+function alertsHtml(d,acked){
+ if(acked&&d.gcode_state==='FAILED')return `<div class="okmsg">Failure cleared by operator. Ready for a new print.</div>`;
  const hx=n=>(n>>>0).toString(16).toUpperCase().padStart(8,'0');
  const L=(d.hms||[]).filter(x=>x.attr&&x.code).map(x=>{const g=[x.attr>>>16,x.attr&0xFFFF,x.code>>>16,x.code&0xFFFF].map(n=>n.toString(16).toUpperCase().padStart(4,'0'));
   return `${esc(MODS[x.attr>>>24]||'Printer')}: <a href="https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/${g.join('_')}" target="_blank" rel="noopener">${g.join('-')}</a>`;});
@@ -194,10 +208,10 @@ function alertsHtml(d){
  return L.length?`<div class="warn">${L.join('<br>')}<br><small>Click a code for Bambu's explanation. Also check the printer screen.</small></div>`:'';}
 function tile(p){
  const d=p.print,k=cls(p),gs=d.gcode_state;
- const idle=p.online&&(gs==='IDLE'||gs==='FINISH'),active=p.online&&(gs==='RUNNING'||gs==='PAUSE'||gs==='PREPARE');
+ const idle=ready(p),active=p.online&&(gs==='RUNNING'||gs==='PAUSE'||gs==='PREPARE');
  const [label,col]=!p.online?['Offline','--off']:(STATES[gs]||[gs||'Unknown','--off']);
  const pct=p.online?(d.mc_percent||0):0,running=k==='printing';
- const e=!p.online&&p.message?`<div class="warn">${esc(p.message)}</div>`:alertsHtml(d);
+ const e=!p.online&&p.message?`<div class="warn">${esc(p.message)}</div>`:alertsHtml(d,p.acked);
  const q=$('cfile').value&&qual[p.id];
  const cm=q?(q.qualified?`<div class="okmsg">Can print this file · ${esc((slotsOf(p).find(s=>s.slot===q.slot)||{}).label||'slot '+q.slot)}</div>`:`<div class="warn">${esc(q.reasons.join(' '))}</div>`):'';
  return `<article class="tile ${k==='off'?'off':''}${q&&!q.qualified?' incompat':''}" style="--c:var(${col})">
@@ -209,7 +223,7 @@ function tile(p){
  <div><small>Bed</small><span>${t(d.bed_temper)}${d.bed_target_temper>0?` <em>/${t(d.bed_target_temper)}</em>`:''}</span></div>
  <div><small>Chamber</small><span>${t(d.chamber_temper)}</span></div></div>
  ${fil(p)}
- <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:`<button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
+ <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
 const ORD={idle:0,printing:1,attention:2,off:3};
 function sortedPrinters(a,mode){const nm=(x,y)=>x.name.localeCompare(y.name,undefined,{numeric:true});
  const by={name:nm,status:(x,y)=>ORD[cls(x)]-ORD[cls(y)]||nm(x,y),
@@ -228,6 +242,7 @@ function render(){
  const shown=sortedPrinters(list.filter(p=>(filter==='all'||cls(p)===filter)&&(!mf||p.model_short===mf)&&
   (!q||[p.name,p.ip,p.serial,modelLabel(p),p.print.subtask_name].join(' ').toLowerCase().includes(q))),$('psort').value);
  $('grid').innerHTML=shown.length||!list.length?shown.map(tile).join(''):'<p class="sub">No printers match these filters.</p>';
+ $('clearall').hidden=!list.some(p=>p.online&&p.print.gcode_state==='FAILED'&&!p.acked);
  const cf=$('cfile').value,bn=$('cbanner');bn.hidden=!cf;
  if(cf){const f=files.find(x=>x.id==cf),n=Object.values(qual).filter(x=>x.qualified).length;
   bn.innerHTML=`<span><b>${n} of ${list.length}</b> printers can print ${esc(f?.name||'this file')} right now. The others are greyed out.</span><button class="btn sm primary" id="cgo" ${n?'':'disabled'}>Send to compatible printers</button>`;}
@@ -260,6 +275,7 @@ $('chips').onclick=e=>{const b=e.target.closest('[data-f]');if(b){filter=b.datas
 
 /* printers */
 function openAdd(){$('form').reset();$('err').textContent='';$('dlg').showModal();}
+$('clearall').onclick=async()=>{if(!confirm('Mark all failed printers as collected? Make sure their beds are clear.'))return;const r=await fetch('/api/printers/collected-all',{method:'POST'});say(r.ok?`Cleared ${(await r.json()).cleared} printer(s)`:'Could not clear');};
 $('add').onclick=openAdd;$('cancel').onclick=()=>$('dlg').close();
 $('form').onsubmit=async e=>{e.preventDefault();$('save').disabled=true;$('err').textContent='';
  try{const r=await fetch('/api/printers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData($('form'))))});
@@ -267,6 +283,8 @@ $('form').onsubmit=async e=>{e.preventDefault();$('save').disabled=true;$('err')
 $('grid').addEventListener('click',async e=>{
  const rm=e.target.closest('[data-rm]');if(rm){const p=list.find(x=>x.id==rm.dataset.rm);if(!confirm(`Remove ${p.name}? Its saved access code is deleted.`))return;
   await fetch('/api/printers/'+p.id,{method:'DELETE'});list=list.filter(x=>x.id!=p.id);render();return;}
+ const cl=e.target.closest('[data-collected]');if(cl){cl.disabled=true;const r=await fetch(`/api/printers/${cl.dataset.collected}/collected`,{method:'POST'});
+  if(!r.ok){cl.disabled=false;say(await err(r));}else say('Marked as collected');return;}
  const pb=e.target.closest('[data-print]');if(pb){openPrint(+pb.dataset.print);return;}
  const sb=e.target.closest('[data-slot]');if(sb){openFil(+sb.dataset.pid,+sb.dataset.slot);return;}
  const cb=e.target.closest('[data-ctl]');if(cb){const a=cb.dataset.ctl;if(a==='stop'&&!confirm('Stop this print? It cannot be resumed.'))return;
@@ -340,14 +358,17 @@ function syncM(){const n=picked().length,clr=$('mclear').checked;
  $('mbStart').textContent=`Start print on ${msent.length} printer${msent.length>1?'s':''}`;}
 $('mlist').onchange=syncM;$('mclear').onchange=syncM;$('mclose').onclick=()=>$('mdlg').close();$('mform').onsubmit=e=>e.preventDefault();
 const STATE_CLS={queued:'note',uploading:'note',waiting:'note',starting:'note',uploaded:'okmsg',started:'okmsg',failed:'warn'};
-function showRows(rows){$('mres').innerHTML=rows.map(x=>`<div class="${STATE_CLS[x.state]||'note'}">${esc(mq.find(m=>m.id===x.printer)?.name||x.printer)}: ${esc(x.message)}</div>`).join('');}
+function showRows(rows){$('mres').innerHTML=rows.map(x=>{
+ const nm=esc(mq.find(m=>m.id===x.printer)?.name||x.printer),c=STATE_CLS[x.state]||'note',pr=Number.isFinite(x.progress)?x.progress:null;
+ const bar=x.state==='failed'?'':x.state==='starting'?'<div class="pbar ind"><i></i></div>':pr!==null?`<div class="pbar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pr}"><i style="width:${pr}%"></i></div>`:'';
+ return `<div class="${c} prow"><div class="ptop"><b>${nm}</b><span>${esc(x.message)}${pr!==null&&x.state==='uploading'?' '+pr+'%':''}</span></div>${bar}</div>`;}).join('');}
 async function mrun(mode){const ids=mode==='start'?msent:picked();if(!ids.length)return;
  const targets=ids.map(id=>({printer:id,slot:-1}));
  ['mbSend','mbPrint','mbStart'].forEach(id=>$(id).disabled=true);$('mres').innerHTML='<p class="sub">Working…</p>';
  try{const r=await fetch(`/api/files/${mfid}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets,mode,bed_leveling:$('mlevel').checked,confirm_clear:$('mclear').checked,stagger:Math.max(0,Math.min(600,+$('mdelay').value||0)),wait_heat:$('mwait').checked})});
   if(!r.ok){$('mres').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;syncM();return;}
   const {job}=await r.json();let j;
-  do{await new Promise(s=>setTimeout(s,1500));j=await (await fetch('/api/jobs/'+job)).json();showRows(j.rows);}while(!j.done);
+  do{await new Promise(s=>setTimeout(s,600));j=await (await fetch('/api/jobs/'+job)).json();showRows(j.rows);}while(!j.done);
   const ok=j.rows.filter(x=>x.state==='uploaded'||x.state==='started').map(x=>x.printer);
   say(`${ok.length} of ${j.rows.length} succeeded`);
   if(mode==='send'&&ok.length){msent=ok;mq=mq.filter(x=>ok.includes(x.id));mset('sent');renderMulti();}
@@ -374,7 +395,7 @@ function slotsOf(p){const out=[],d=p.print,units=d.ams?.ams||[];
  out.push({slot:254,label:'External spool',type:d.vt_tray?.tray_type||'',brand:p.brands?.[254]||''});return out;}
 function openPrint(p_,fid){if(!files.length){setView('files');say('Upload a sliced file first');return;}
  $('pform').reset();$('perr').textContent='';$('pchk').innerHTML='';
- if(p_==null){const ok=list.filter(p=>p.online&&['IDLE','FINISH'].includes(p.print.gcode_state));if(!ok.length){say('No printer is idle right now');return;}pid=ok[0].id;}else pid=p_;
+ if(p_==null){const ok=list.filter(ready);if(!ok.length){say('No printer is idle right now');return;}pid=ok[0].id;}else pid=p_;
  $('pfile').innerHTML=files.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');if(fid)$('pfile').value=fid;
  $('ptitle').textContent='Send print to '+list.find(x=>x.id===pid).name;autoSlot();$('pdlg').showModal();runCheck();}
 function autoSlot(){const p=list.find(x=>x.id===pid);

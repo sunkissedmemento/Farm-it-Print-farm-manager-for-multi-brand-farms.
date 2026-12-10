@@ -52,6 +52,18 @@ class _ImplicitFTP(ftplib.FTP_TLS):
         return self.voidresp()
 
 
+class _Progress:
+    """Wraps a file object and reports how many bytes have been read (i.e. sent)."""
+    def __init__(self, fp, total, cb):
+        self.fp, self.total, self.cb, self.sent = fp, total, cb, 0
+
+    def read(self, n=-1):
+        buf = self.fp.read(n)
+        self.sent += len(buf)
+        if self.cb and self.total: self.cb(self.sent, self.total)
+        return buf
+
+
 class Printer:
     def __init__(self, row):
         self.id, self.name, self.ip = row["id"], row["name"], row["ip"]
@@ -118,7 +130,13 @@ class Printer:
         info = self.client.publish(self.request, json.dumps(payload))
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 
-    def upload(self, fileobj, name: str):
+    def upload(self, fileobj, name: str, on_progress=None):
+        """on_progress(sent_bytes, total_bytes) is called as the file is sent."""
+        if on_progress:
+            try:
+                pos = fileobj.tell(); fileobj.seek(0, 2); total = fileobj.tell(); fileobj.seek(pos)
+                fileobj = _Progress(fileobj, total, on_progress)
+            except (OSError, AttributeError): pass
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
