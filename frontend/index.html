@@ -97,6 +97,10 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 .steps{display:flex;gap:6px;list-style:none;padding:0;margin:0 0 14px;font-size:12.5px;flex-wrap:wrap}
 .steps li{padding:3px 11px;border-radius:999px;background:var(--chip);color:var(--mute)}
 .steps li.on{background:var(--ink);color:var(--bg);font-weight:600}.steps li.done{color:var(--ok)}
+.tagrow{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.tag{border:0;background:var(--chip);color:var(--ink);border-radius:999px;padding:1px 9px;font-size:12px;cursor:pointer}
+.tag.add{background:none;border:1px dashed var(--line);color:var(--mute)}
+.folders{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 #live{position:fixed;right:16px;bottom:14px;max-width:80vw;font-size:12.5px;color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
@@ -111,14 +115,18 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <div class="tools"><input class="f grow" id="pq" type="search" placeholder="Search name, IP, serial or job" aria-label="Search printers">
 <select class="f" id="psort" aria-label="Sort printers"><option value="name">Sort: Name</option><option value="status">Sort: Idle first</option><option value="finish">Sort: Finishing soonest</option><option value="progress">Sort: Progress</option><option value="model">Sort: Model</option></select>
 <select class="f" id="pmodel" aria-label="Filter by model"><option value="">All models</option></select>
-<select class="f" id="cfile" aria-label="Check printers against a file"><option value="">Compatible with: any file</option></select></div>
+<select class="f" id="ptag" aria-label="Filter by tag"><option value="">All tags</option></select>
+<select class="f" id="cfile" aria-label="Check printers against a file"><option value="">Compatible with: any file</option></select>
+<button class="btn f" id="calmany" title="Calibrate several printers one after another">Calibrate several…</button></div>
 <div class="banner" id="cbanner" hidden></div>
 <div class="grid" id="grid"></div><div class="empty" id="empty" hidden><h2>No printers yet</h2><p>Add a printer with its IP, serial number and LAN access code. LAN Mode must be on.</p><button class="btn primary" onclick="openAdd()">Add your first printer</button></div></section>
 <section id="v-files" hidden>
+<div class="folders" id="folderbar" role="group" aria-label="Project folders"></div>
 <div class="tools"><input class="f grow" id="fq" type="search" placeholder="Search files" aria-label="Search files">
-<select class="f" id="fsort" aria-label="Sort files"><option value="new">Sort: Newest</option><option value="name">Sort: Name</option><option value="size">Sort: Largest</option></select>
+<select class="f" id="fsort" aria-label="Sort files"><option value="new">Sort: Newest</option><option value="name">Sort: Name</option><option value="old">Sort: Oldest</option><option value="size">Sort: Largest</option><option value="small">Sort: Smallest</option><option value="namez">Sort: Name Z to A</option></select>
 <select class="f" id="ffmat" aria-label="Filter by material"><option value="">All materials</option></select>
-<select class="f" id="ffmodel" aria-label="Filter by printer model"><option value="">All printer models</option></select></div>
+<select class="f" id="ffmodel" aria-label="Filter by printer model"><option value="">All printer models</option></select>
+<select class="f" id="fftag" aria-label="Filter by tag"><option value="">All tags</option></select></div>
 <div class="grid" id="fgrid"></div><div class="empty" id="fempty" hidden><h2>No files yet</h2><p>Upload sliced files (.gcode.3mf from Bambu Studio, or .gcode). Drag them here or use Upload files.</p></div></section>
 </main>
 <div id="live" role="status">Connecting…</div>
@@ -152,6 +160,31 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <button type="button" class="btn" id="mbSend" disabled>Send file only</button>
 <button type="button" class="btn primary" id="mbPrint" disabled>Send and print</button>
 <button type="button" class="btn primary" id="mbStart" hidden disabled>Start print</button></div></form></dialog>
+<dialog id="edlg"><form id="eform" method="dialog"><h2 class="t" id="etitle">Edit</h2>
+<label id="efolderw">Folder<select id="efolder"></select></label>
+<label>Tags<small>Separate with commas, for example: urgent, customer-a, PLA-only</small><input id="etags" maxlength="300" autocomplete="off"></label>
+<div class="tagrow" id="esug"></div>
+<p class="err" id="eerr" role="alert"></p>
+<div class="acts"><button type="button" class="btn" id="ecancel">Cancel</button><button class="btn primary" id="esave">Save</button></div></form></dialog>
+<dialog id="gcdlg"><form id="gcform" method="dialog"><h2 class="t">Calibrate several printers</h2>
+<p>Printers start one after another so they don't all draw power at once. Quick select:</p>
+<div class="tagrow"><button type="button" class="tag" id="gcall">All ready</button><button type="button" class="tag" id="gcnone">None</button><span id="gctags" class="tagrow" style="margin:0"></span></div>
+<div id="gclist"></div>
+<label class="row"><input type="checkbox" id="gcbed" checked>Bed leveling</label>
+<label class="row"><input type="checkbox" id="gcvib" checked>Vibration compensation</label>
+<label class="row"><input type="checkbox" id="gcmot" checked>Motor noise cancellation</label>
+<label class="row">Delay between printers<input type="number" id="gcdelay" min="0" max="600" value="10" style="width:76px;margin:0 8px"> seconds</label>
+<label class="row"><input type="checkbox" id="gcclear">I am at the printers and every bed is clear</label>
+<div id="gcres" aria-live="polite"></div><p class="err" id="gcerr" role="alert"></p>
+<div class="acts"><button type="button" class="btn" id="gcclose">Close</button><button class="btn primary" id="gcgo" disabled>Calibrate</button></div></form></dialog>
+<dialog id="cdlg"><form id="cform" method="dialog"><h2 class="t" id="ctitle">Calibrate</h2>
+<p>Runs the printer's own calibration. The toolhead and bed move, it is noisy, and the full set takes about 12 minutes. Take everything off the bed and keep the area around the printer clear.</p>
+<label class="row"><input type="checkbox" id="cbed" checked>Bed leveling</label>
+<label class="row"><input type="checkbox" id="cvib" checked>Vibration compensation</label>
+<label class="row"><input type="checkbox" id="cmot" checked>Motor noise cancellation</label>
+<label class="row"><input type="checkbox" id="cclear">I am at the printer and the bed is clear</label>
+<p class="err" id="cerr" role="alert"></p>
+<div class="acts"><button type="button" class="btn" id="ccancel">Cancel</button><button class="btn primary" id="ccgo" disabled>Start calibration</button></div></form></dialog>
 <dialog id="fdlg"><form id="fform" method="dialog"><h2 class="t" id="ftitle">Set filament</h2><p>Sets what the printer believes is loaded in this slot. It does not change the spool.</p>
 <label>Brand<select id="fbrand"></select></label>
 <label id="fotherw" hidden>Brand name<input id="fother" maxlength="30" placeholder="eSun, Polymaker, Sunlu"></label>
@@ -218,7 +251,7 @@ function tile(p){
  const q=$('cfile').value&&qual[p.id];
  const cm=q?(q.qualified?`<div class="okmsg">Can print this file · ${esc((slotsOf(p).find(s=>s.slot===q.slot)||{}).label||'slot '+q.slot)}</div>`:`<div class="warn">${esc(q.reasons.join(' '))}</div>`):'';
  return `<article class="tile ${k==='off'?'off':''}${q&&!q.qualified?' incompat':''}" style="--c:var(${col})">
- <div class="head"><div><div class="name">${esc(p.name)}</div><div class="sub">${esc(modelLabel(p))} · ${esc(p.ip)}</div></div><span class="state"><i class="dot"></i>${label}</span></div>
+ <div class="head"><div><div class="name">${esc(p.name)}</div><div class="sub">${esc(modelLabel(p))} · ${esc(p.ip)}</div>${tagsHtml(p.tags,'p',p.id)}</div><span class="state"><i class="dot"></i>${label}</span></div>
  <div class="job">${p.online?esc(d.subtask_name||d.gcode_file||'No active job'):''}</div>${q?cm:e}
  <div class="bedwrap"><div class="bed" style="--p:${pct}%"><i></i></div>
  <div class="meta"><span><b>${p.online?pct+'%':'–'}</b>${d.total_layer_num?` · layer ${d.layer_num||0}/${d.total_layer_num}`:''}</span><span>${running?'<b>'+eta(d.mc_remaining_time)+'</b> left':''}</span></div></div>
@@ -226,7 +259,7 @@ function tile(p){
  <div><small>Bed</small><span>${t(d.bed_temper)}${d.bed_target_temper>0?` <em>/${t(d.bed_target_temper)}</em>`:''}</span></div>
  <div><small>Chamber</small><span>${t(d.chamber_temper)}</span></div></div>
  ${fil(p)}
- <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
+ <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm" data-cal="${p.id}" ${idle?'':'disabled'} title="Bed leveling, vibration and motor noise calibration">Calibrate</button><button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
 const ORD={idle:0,printing:1,attention:2,off:3};
 function sortedPrinters(a,mode){const nm=(x,y)=>x.name.localeCompare(y.name,undefined,{numeric:true});
  const by={name:nm,status:(x,y)=>ORD[cls(x)]-ORD[cls(y)]||nm(x,y),
@@ -241,9 +274,10 @@ function render(){
  const names={all:'All',printing:'Printing',idle:'Idle',attention:'Needs attention',off:'Offline'};
  $('chips').innerHTML=Object.keys(names).map(k=>`<button class="chip" data-f="${k}" aria-pressed="${filter===k}">${names[k]}<b>${c[k]}</b></button>`).join('');
  fillSel('pmodel',[...new Set(list.map(p=>p.model_short).filter(Boolean))].sort(),'All models');
- const q=$('pq').value.trim().toLowerCase(),mf=$('pmodel').value;
- const shown=sortedPrinters(list.filter(p=>(filter==='all'||cls(p)===filter)&&(!mf||p.model_short===mf)&&
-  (!q||[p.name,p.ip,p.serial,modelLabel(p),p.print.subtask_name].join(' ').toLowerCase().includes(q))),$('psort').value);
+ fillSel('ptag',[...new Set(list.flatMap(p=>p.tags||[]))].sort(),'All tags');
+ const q=$('pq').value.trim().toLowerCase(),mf=$('pmodel').value,tg=$('ptag').value;
+ const shown=sortedPrinters(list.filter(p=>(filter==='all'||cls(p)===filter)&&(!mf||p.model_short===mf)&&(!tg||(p.tags||[]).includes(tg))&&
+  (!q||[p.name,p.ip,p.serial,modelLabel(p),p.print.subtask_name,(p.tags||[]).join(' ')].join(' ').toLowerCase().includes(q))),$('psort').value);
  $('grid').innerHTML=shown.length||!list.length?shown.map(tile).join(''):'<p class="sub">No printers match these filters.</p>';
  $('clearall').hidden=!list.some(p=>p.online&&p.print.gcode_state==='FAILED'&&!p.acked);
  const cf=$('cfile').value,bn=$('cbanner');bn.hidden=!cf;
@@ -254,26 +288,38 @@ async function loadQual(){const cf=$('cfile').value;if(!cf){qual={};render();ret
  const r=await fetch(`/api/files/${cf}/qualify`);if(!r.ok||cf!==$('cfile').value)return;qual=Object.fromEntries((await r.json()).map(x=>[x.id,x]));render();}
 setInterval(()=>{if($('cfile').value&&view==='printers')loadQual();},4000);
 $('cfile').onchange=loadQual;
-['pq','psort','pmodel'].forEach(id=>$(id).addEventListener(id==='pq'?'input':'change',render));
+['pq','psort','pmodel','ptag'].forEach(id=>$(id).addEventListener(id==='pq'?'input':'change',render));
 $('cbanner').onclick=e=>{if(e.target.id==='cgo')openMulti(+$('cfile').value);};
+function renderFolders(){const n=fn=>files.filter(fn).length;
+ const chip=(k,label,count)=>`<button class="chip" data-folder="${k}" aria-pressed="${String(curFolder)===String(k)}">${esc(label)}<b>${count}</b></button>`;
+ $('folderbar').innerHTML=chip('all','All files',files.length)+chip('none','Unfiled',n(f=>f.folder_id==null))+folders.map(f=>chip(f.id,f.name,n(x=>x.folder_id===f.id))).join('')
+  +'<button class="btn sm" id="newfolder">+ New folder</button>'
+  +(/^\d+$/.test(curFolder)?'<button class="btn sm" id="renfolder">Rename</button><button class="btn sm danger" id="delfolder">Delete folder</button>':'');}
 function renderFiles(){
+ if(/^\d+$/.test(curFolder)&&!folders.some(f=>String(f.id)===curFolder))curFolder='all';
+ renderFolders();
  fillSel('ffmat',[...new Set(files.flatMap(f=>(f.meta.filaments||[]).map(x=>x.type)).filter(Boolean))].sort(),'All materials');
  fillSel('ffmodel',[...new Set(files.map(f=>f.meta.model).filter(Boolean))].sort(),'All printer models');
+ fillSel('fftag',[...new Set(files.flatMap(f=>f.tags||[]))].sort(),'All tags');
  const cs=$('cfile'),cur=cs.value,key=files.map(f=>f.id+f.name).join('|');
  if(cs.dataset.k!==key){cs.dataset.k=key;cs.innerHTML='<option value="">Compatible with: any file</option>'+files.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');cs.value=files.some(f=>f.id==cur)?cur:'';}
- const q=$('fq').value.trim().toLowerCase(),mt=$('ffmat').value,md=$('ffmodel').value,s=$('fsort').value;
- const shown=files.filter(f=>(!q||f.name.toLowerCase().includes(q))&&(!mt||(f.meta.filaments||[]).some(x=>x.type===mt))&&(!md||f.meta.model===md))
-  .sort((a,b)=>s==='name'?a.name.localeCompare(b.name,undefined,{numeric:true}):s==='size'?b.size-a.size:b.id-a.id);
+ const q=$('fq').value.trim().toLowerCase(),mt=$('ffmat').value,md=$('ffmodel').value,tg=$('fftag').value,s=$('fsort').value;
+ const fold=f=>(folders.find(x=>x.id===f.folder_id)||{}).name||'';
+ const inF=f=>curFolder==='all'||(curFolder==='none'?f.folder_id==null:String(f.folder_id)===curFolder);
+ const nat=(a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true});
+ const shown=files.filter(f=>inF(f)&&(!q||[f.name,fold(f),(f.tags||[]).join(' ')].join(' ').toLowerCase().includes(q))&&(!mt||(f.meta.filaments||[]).some(x=>x.type===mt))&&(!md||f.meta.model===md)&&(!tg||(f.tags||[]).includes(tg)))
+  .sort((a,b)=>s==='name'?nat(a,b):s==='namez'?nat(b,a):s==='size'?b.size-a.size:s==='small'?a.size-b.size:s==='old'?a.id-b.id:b.id-a.id);
  $('fgrid').innerHTML=shown.length||!files.length?shown.map(f=>{const m=f.meta;return `<article class="tile"><div class="thumb">${m.thumb?`<img src="/api/files/${f.id}/thumb" alt="">`:'No preview'}</div>
  <div class="fbody"><div class="name">${esc(f.name)}</div><div class="sub">${bytes(f.size)} · ${esc(m.model||'Printer unknown')}${m.nozzle?' · '+esc(m.nozzle)+' mm':''}</div>
- <div class="mats">${(m.filaments||[]).map(x=>`<span class="mat"><i style="--c:${esc(x.color||'transparent')}"></i>${esc(x.type||'?')}</span>`).join('')||'<span class="sub">Filament unknown</span>'}${(m.filaments||[]).length>1?' <span class="sub">Needs AMS</span>':''}</div></div>
+ ${fold(f)&&curFolder==='all'?`<div class="sub">Folder: ${esc(fold(f))}</div>`:''}
+ <div class="mats">${(m.filaments||[]).map(x=>`<span class="mat"><i style="--c:${esc(x.color||'transparent')}"></i>${esc(x.type||'?')}</span>`).join('')||'<span class="sub">Filament unknown</span>'}${(m.filaments||[]).length>1?' <span class="sub">Needs AMS</span>':''}</div>${tagsHtml(f.tags,'f',f.id)}</div>
  <div class="foot"><div class="btns"><button class="btn sm" data-view="${f.id}">Preview</button><button class="btn sm primary" data-fprint="${f.id}">Send to printers</button></div><button class="btn sm danger" data-fdel="${f.id}">Delete</button></div></article>`;}).join(''):'<p class="sub">No files match these filters.</p>';
  $('fempty').hidden=files.length>0;}
-['fq','fsort','ffmat','ffmodel'].forEach(id=>$(id).addEventListener(id==='fq'?'input':'change',renderFiles));
+['fq','fsort','ffmat','ffmodel','fftag'].forEach(id=>$(id).addEventListener(id==='fq'?'input':'change',renderFiles));
 function setView(v){view=v;document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',b.dataset.view===v));
  $('v-printers').hidden=v!=='printers';$('v-files').hidden=v!=='files';$('add').hidden=v!=='printers';$('upload').hidden=v!=='files';render();}
 document.querySelector('nav').onclick=e=>{const b=e.target.closest('[data-view]');if(b)setView(b.dataset.view);};
-async function loadFiles(){files=await (await fetch('/api/files')).json();renderFiles();}
+async function loadFiles(){[files,folders]=await Promise.all([fetch('/api/files').then(r=>r.json()),fetch('/api/folders').then(r=>r.json())]);renderFiles();}
 $('chips').onclick=e=>{const b=e.target.closest('[data-f]');if(b){filter=b.dataset.f;render();}};
 
 /* printers */
@@ -284,6 +330,9 @@ $('form').onsubmit=async e=>{e.preventDefault();$('save').disabled=true;$('err')
  try{const r=await fetch('/api/printers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData($('form'))))});
   if(!r.ok){$('err').textContent=await err(r);return;}$('dlg').close();}catch{$('err').textContent='Cannot reach the Bambu Farm server.';}finally{$('save').disabled=false;}};
 $('grid').addEventListener('click',async e=>{
+ const te=e.target.closest('[data-tagedit]');if(te){openEdit('p',+te.dataset.tagedit);return;}
+ const tg=e.target.closest('[data-tag]');if(tg){$('ptag').value=tg.dataset.tag;render();return;}
+ const cb0=e.target.closest('[data-cal]');if(cb0){openCal(+cb0.dataset.cal);return;}
  const rm=e.target.closest('[data-rm]');if(rm){const p=list.find(x=>x.id==rm.dataset.rm);if(!confirm(`Remove ${p.name}? Its saved access code is deleted.`))return;
   await fetch('/api/printers/'+p.id,{method:'DELETE'});list=list.filter(x=>x.id!=p.id);render();return;}
  const cl=e.target.closest('[data-collected]');if(cl){cl.disabled=true;const r=await fetch(`/api/printers/${cl.dataset.collected}/collected`,{method:'POST'});
@@ -326,12 +375,14 @@ $('fform').onsubmit=async e=>{e.preventDefault();$('fsave').disabled=true;$('fer
 
 /* files */
 $('upload').onclick=()=>$('ufile').click();
-async function up(fs){for(const f of fs){say('Uploading '+f.name+'…');const fd=new FormData();fd.append('file',f);
+async function up(fs){for(const f of fs){say('Uploading '+f.name+'…');const fd=new FormData();fd.append('file',f);if(/^\d+$/.test(curFolder))fd.append('folder_id',curFolder);
  const r=await fetch('/api/files',{method:'POST',body:fd});if(!r.ok){say(f.name+': '+await err(r));await new Promise(s=>setTimeout(s,3500));}}await loadFiles();say('Files updated');}
 $('ufile').onchange=e=>{up([...e.target.files]);e.target.value='';};
 ['dragover','dragleave','drop'].forEach(ev=>document.body.addEventListener(ev,e=>{if(view!=='files')return;e.preventDefault();
  document.body.classList.toggle('drop',ev==='dragover');if(ev==='drop')up([...e.dataTransfer.files]);}));
 $('fgrid').onclick=async e=>{
+ const te=e.target.closest('[data-tagedit]');if(te){openEdit('f',+te.dataset.tagedit);return;}
+ const tg=e.target.closest('[data-tag]');if(tg){$('fftag').value=tg.dataset.tag;renderFiles();return;}
  const d=e.target.closest('[data-fdel]');if(d){const f=files.find(x=>x.id==d.dataset.fdel);if(!confirm(`Delete ${f.name} from the library?`))return;
   await fetch('/api/files/'+f.id,{method:'DELETE'});await loadFiles();return;}
  const pr=e.target.closest('[data-fprint]');if(pr){openMulti(+pr.dataset.fprint);return;}
@@ -419,5 +470,73 @@ function connect(){const ws=new WebSocket((location.protocol==='https:'?'wss://'
  ws.onopen=()=>{$('live').textContent='Live'};ws.onmessage=e=>{list=JSON.parse(e.data);render();};
  ws.onclose=()=>{$('live').textContent='Reconnecting…';setTimeout(connect,2000);};
  setInterval(()=>{if(ws.readyState===1)ws.send('ping')},20000);}
+/* folders, tags, calibration */
+let folders=[],curFolder='all',ekind=null,eid=null,calpid=null;
+const JH={'Content-Type':'application/json'};
+const tagsHtml=(tags,kind,id)=>`<div class="tagrow">${(tags||[]).map(t=>`<button class="tag" data-tag="${esc(t)}" title="Filter by this tag">${esc(t)}</button>`).join('')}<button class="tag add" data-tagedit="${id}">${(tags||[]).length?'Edit':kind==='f'?'+ Folder / tag':'+ Tag'}</button></div>`;
+$('folderbar').onclick=async e=>{
+ const c=e.target.closest('[data-folder]');if(c){curFolder=c.dataset.folder;renderFiles();return;}
+ const f=folders.find(x=>String(x.id)===curFolder);
+ if(e.target.id==='newfolder'){const name=(prompt('New folder name (for example a project):')||'').trim();if(!name)return;
+  const r=await fetch('/api/folders',{method:'POST',headers:JH,body:JSON.stringify({name})});if(!r.ok){say(await err(r));return;}
+  const nf=await r.json();await loadFiles();curFolder=String(nf.id);renderFiles();return;}
+ if(e.target.id==='renfolder'&&f){const name=(prompt('Rename folder:',f.name)||'').trim();if(!name||name===f.name)return;
+  const r=await fetch('/api/folders/'+f.id,{method:'PATCH',headers:JH,body:JSON.stringify({name})});if(!r.ok){say(await err(r));return;}await loadFiles();return;}
+ if(e.target.id==='delfolder'&&f){if(!confirm(`Delete folder "${f.name}"? Its files are kept and move to Unfiled.`))return;
+  await fetch('/api/folders/'+f.id,{method:'DELETE'});curFolder='all';await loadFiles();}};
+const allTags=kind=>[...new Set((kind==='p'?list:files).flatMap(x=>x.tags||[]))].sort();
+function sugg(){const cur=$('etags').value.split(',').map(s=>s.trim().toLowerCase());
+ $('esug').innerHTML=allTags(ekind).filter(t=>!cur.includes(t.toLowerCase())).map(t=>`<button type="button" class="tag" data-add="${esc(t)}">${esc(t)}</button>`).join('');}
+function openEdit(kind,id){ekind=kind;eid=id;const o=(kind==='p'?list:files).find(x=>x.id===id);
+ $('etitle').textContent=(kind==='p'?'Tags · ':'Folder and tags · ')+o.name;$('efolderw').hidden=kind==='p';
+ $('efolder').innerHTML='<option value="">Unfiled</option>'+folders.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');$('efolder').value=o.folder_id??'';
+ $('etags').value=(o.tags||[]).join(', ');$('eerr').textContent='';sugg();$('edlg').showModal();}
+$('esug').onclick=e=>{const b=e.target.closest('[data-add]');if(!b)return;const v=$('etags').value.trim().replace(/,$/,'');$('etags').value=(v?v+', ':'')+b.dataset.add;sugg();};
+$('etags').oninput=sugg;$('ecancel').onclick=()=>$('edlg').close();
+$('eform').onsubmit=async e=>{e.preventDefault();$('esave').disabled=true;$('eerr').textContent='';
+ const tags=$('etags').value.split(',').map(s=>s.trim()).filter(Boolean);
+ try{const r=ekind==='p'?await fetch(`/api/printers/${eid}/tags`,{method:'PUT',headers:JH,body:JSON.stringify({tags})})
+   :await fetch('/api/files/'+eid,{method:'PATCH',headers:JH,body:JSON.stringify({folder_id:$('efolder').value?+$('efolder').value:null,tags})});
+  if(!r.ok){$('eerr').textContent=await err(r);return;}
+  $('edlg').close();if(ekind==='f')await loadFiles();else{const p=list.find(x=>x.id===eid);if(p)p.tags=(await r.json()).tags;render();}
+ }catch{$('eerr').textContent='Cannot reach the Bambu Farm server.';}finally{$('esave').disabled=false;}};
+function openCal(id){calpid=id;$('cform').reset();$('cbed').checked=$('cvib').checked=$('cmot').checked=true;$('cerr').textContent='';
+ $('ctitle').textContent='Calibrate '+list.find(x=>x.id===id).name;$('ccgo').disabled=true;$('cdlg').showModal();}
+const calSync=()=>{$('ccgo').disabled=!$('cclear').checked||!($('cbed').checked||$('cvib').checked||$('cmot').checked);};
+['cbed','cvib','cmot','cclear'].forEach(id=>$(id).onchange=calSync);$('ccancel').onclick=()=>$('cdlg').close();
+$('cform').onsubmit=async e=>{e.preventDefault();$('ccgo').disabled=true;$('cerr').textContent='';
+ try{const r=await fetch(`/api/printers/${calpid}/calibrate`,{method:'POST',headers:JH,body:JSON.stringify({bed_leveling:$('cbed').checked,vibration:$('cvib').checked,motor_noise:$('cmot').checked,confirm_clear:true})});
+  if(!r.ok){$('cerr').textContent=await err(r);calSync();return;}
+  $('cdlg').close();say('Calibration command sent. Watch the printer. If it stays idle, newer firmware may need Developer Mode.');
+ }catch{$('cerr').textContent='Cannot reach the Bambu Farm server.';calSync();}};
+
+/* calibrate several printers */
+let gcSel=new Set();
+const GC_CLS={queued:'note',waiting:'note',started:'okmsg',failed:'warn'};
+function gcRender(){
+ $('gctags').innerHTML=[...new Set(list.flatMap(p=>p.tags||[]))].sort().map(t=>`<button type="button" class="tag" data-gtag="${esc(t)}">${esc(t)}</button>`).join('');
+ $('gclist').innerHTML=list.map(p=>{const ok=ready(p),why=!p.online?'Offline':ok?'Ready':'Busy ('+(p.print.gcode_state||'unknown')+')';
+  return `<label class="mrow ${ok?'':'dis'}"><input type="checkbox" data-gp="${p.id}" ${ok?'':'disabled'} ${ok&&gcSel.has(p.id)?'checked':''}><span><b>${esc(p.name)}</b> <span class="sub">${esc(modelLabel(p))}${(p.tags||[]).length?' · '+esc(p.tags.join(', ')):''}</span><br><span class="${ok?'good':'bad'}">${why}</span></span></label>`;}).join('')||'<p class="sub">No printers added yet.</p>';
+ gcSync();}
+const gcPicked=()=>[...document.querySelectorAll('[data-gp]:checked')].map(c=>+c.dataset.gp);
+function gcSync(){gcSel=new Set(gcPicked());const n=gcSel.size;
+ $('gcgo').disabled=!n||!$('gcclear').checked||!($('gcbed').checked||$('gcvib').checked||$('gcmot').checked);
+ $('gcgo').textContent=n?`Calibrate ${n} printer${n>1?'s':''}`:'Calibrate';}
+function openGroupCal(){gcSel=new Set(list.filter(ready).map(p=>p.id));$('gcclear').checked=false;$('gcres').innerHTML='';$('gcerr').textContent='';gcRender();$('gcdlg').showModal();}
+$('calmany').onclick=()=>{if(!list.length){say('Add a printer first');return;}openGroupCal();};
+$('gclist').onchange=gcSync;['gcbed','gcvib','gcmot','gcclear'].forEach(id=>$(id).onchange=gcSync);
+$('gcall').onclick=()=>{gcSel=new Set(list.filter(ready).map(p=>p.id));gcRender();};
+$('gcnone').onclick=()=>{gcSel=new Set();gcRender();};
+$('gctags').onclick=e=>{const b=e.target.closest('[data-gtag]');if(!b)return;list.filter(p=>ready(p)&&(p.tags||[]).includes(b.dataset.gtag)).forEach(p=>gcSel.add(p.id));gcRender();};
+$('gcclose').onclick=()=>$('gcdlg').close();
+$('gcform').onsubmit=async e=>{e.preventDefault();$('gcgo').disabled=true;$('gcerr').textContent='';$('gcres').innerHTML='<p class="sub">Working…</p>';
+ try{const r=await fetch('/api/calibrate-many',{method:'POST',headers:JH,body:JSON.stringify({printers:[...gcSel],bed_leveling:$('gcbed').checked,vibration:$('gcvib').checked,motor_noise:$('gcmot').checked,confirm_clear:true,stagger:Math.max(0,Math.min(600,+$('gcdelay').value||0))})});
+  if(!r.ok){$('gcres').innerHTML='';$('gcerr').textContent=await err(r);gcSync();return;}
+  const {job}=await r.json();let j;
+  do{await new Promise(s=>setTimeout(s,1500));j=await (await fetch('/api/jobs/'+job)).json();
+   $('gcres').innerHTML=j.rows.map(x=>`<div class="${GC_CLS[x.state]||'note'}">${esc(list.find(p=>p.id===x.printer)?.name||x.printer)}: ${esc(x.message)}</div>`).join('');}while(!j.done);
+  say(`Calibration sent to ${j.rows.filter(x=>x.state==='started').length} of ${j.rows.length} printers`);
+ }catch{$('gcerr').textContent='Lost contact with the Bambu Farm server.';gcSync();}};
+
 render();loadFiles();connect();
 </script></body></html>

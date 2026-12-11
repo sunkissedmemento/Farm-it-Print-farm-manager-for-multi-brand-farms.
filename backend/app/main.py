@@ -15,13 +15,29 @@ db.executescript("""
 CREATE TABLE IF NOT EXISTS printers(id INTEGER PRIMARY KEY, name TEXT, ip TEXT, serial TEXT UNIQUE, code TEXT);
 CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, name TEXT, size INTEGER, meta TEXT);
 CREATE TABLE IF NOT EXISTS slot_meta(pid INTEGER, slot INTEGER, brand TEXT, PRIMARY KEY(pid, slot));""")
+for _ddl in ("ALTER TABLE files ADD COLUMN folder_id INTEGER", "ALTER TABLE files ADD COLUMN tags TEXT DEFAULT '[]'",
+             "ALTER TABLE printers ADD COLUMN tags TEXT DEFAULT '[]'"):
+    try: db.execute(_ddl)
+    except sqlite3.OperationalError: pass  # column already exists
+db.execute("CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE)")
+db.commit()
 printers: dict[int, Printer] = {}
 sockets: set[WebSocket] = set()
 brands: dict[int, dict[int, str]] = {}
 layer_cache: dict[int, dict] = {}
 for r in db.execute("SELECT * FROM slot_meta"):
     brands.setdefault(r["pid"], {})[r["slot"]] = r["brand"]
+ptags: dict[int, list] = {r["id"]: json.loads(r["tags"] or "[]") for r in db.execute("SELECT id, tags FROM printers")}
 SAFE_STATES = ("IDLE", "FINISH")
+
+
+def clean_tags(raw) -> list:
+    """Trim, drop empties and case-insensitive duplicates. Max 10 tags of 24 characters."""
+    out, seen = [], set()
+    for t in raw or []:
+        t = re.sub(r"\s+", " ", str(t)).strip()[:24]
+        if t and t.lower() not in seen: seen.add(t.lower()); out.append(t)
+    return out[:10]
 acked: set[int] = set()  # printers whose FAILED state an operator has cleared (in memory; resets on restart)
 
 
@@ -33,7 +49,7 @@ def startable(pid: int, state) -> bool:
 def snap(p):
     s = p.snapshot(); s["brands"] = brands.get(p.id, {})
     if s["online"] and s["print"].get("gcode_state") != "FAILED": acked.discard(p.id)  # new job/state: ack no longer applies
-    s["acked"] = p.id in acked
+    s["acked"] = p.id in acked; s["tags"] = ptags.get(p.id, [])
     return s
 
 
@@ -75,7 +91,9 @@ def get_file(fid):
 def fpath(r): return FILES / f"{r['id']}-{r['name']}"
 
 
-def file_out(r): return {"id": r["id"], "name": r["name"], "size": r["size"], "meta": json.loads(r["meta"])}
+def file_out(r):
+    return {"id": r["id"], "name": r["name"], "size": r["size"], "meta": json.loads(r["meta"]),
+            "folder_id": r["folder_id"], "tags": json.loads(r["tags"] or "[]")}
 
 
 # ---------- printers ----------
@@ -111,8 +129,88 @@ def remove_printer(pid: int):
     if not p: raise HTTPException(404, "Printer not found")
     p.stop()
     for q in ("DELETE FROM printers WHERE id=?", "DELETE FROM slot_meta WHERE pid=?"): db.execute(q, (pid,))
-    db.commit(); brands.pop(pid, None)
+    db.commit(); brands.pop(pid, None); ptags.pop(pid, None)
     return {"ok": True}
+
+
+class TagsIn(BaseModel):
+    tags: list[str] = Field(max_length=30)
+
+
+@app.put("/api/printers/{pid}/tags")
+def set_printer_tags(pid: int, b: TagsIn):
+    get_printer(pid); tags = clean_tags(b.tags)
+    db.execute("UPDATE printers SET tags=? WHERE id=?", (json.dumps(tags), pid)); db.commit(); ptags[pid] = tags
+    return {"tags": tags}
+
+
+class CalibIn(BaseModel):
+    bed_leveling: bool = True
+    vibration: bool = True
+    motor_noise: bool = True
+    confirm_clear: bool = False
+
+
+def _calib_one(pid: int, option: int):
+    p = get_printer(pid); s = snap(p)
+    if not s["online"]: raise HTTPException(409, "Printer is offline.")
+    if not startable(pid, s["print"].get("gcode_state")):
+        raise HTTPException(409, "Printer must be idle or finished to calibrate. If it shows Failed, press Collected first.")
+    if not p.job_lock.acquire(blocking=False): raise HTTPException(409, "The printer is busy with another request.")
+    try:
+        if not p.publish({"print": {"sequence_id": "50", "command": "calibration", "option": option}}):
+            raise HTTPException(502, "Command could not be sent.")
+    finally:
+        p.job_lock.release()
+
+
+def _option(b) -> int:
+    option = (2 if b.bed_leveling else 0) | (4 if b.vibration else 0) | (8 if b.motor_noise else 0)
+    if not option: raise HTTPException(400, "Choose at least one calibration.")
+    return option
+
+
+@app.post("/api/printers/{pid}/calibrate")
+def calibrate(pid: int, b: CalibIn):
+    """Bambu calibration routine: option bitmask 2=bed leveling, 4=vibration compensation, 8=motor noise."""
+    if not b.confirm_clear: raise HTTPException(400, "Confirm you are at the printer and the bed is clear.")
+    option = _option(b); _calib_one(pid, option)
+    return {"ok": True, "option": option}
+
+
+class CalibManyIn(CalibIn):
+    printers: list[int] = Field(min_length=1, max_length=50)
+    stagger: int = Field(10, ge=0, le=600)  # seconds between printers
+
+
+def _run_calib_job(job: dict, ids: list, option: int, stagger: int):
+    rows = job["rows"]
+    try:
+        for i, pid in enumerate(ids):
+            if i and stagger:
+                for left in range(stagger, 0, -1):
+                    rows[pid].update(state="waiting", message=f"Starting in {left}s"); time.sleep(1)
+            try:
+                _calib_one(pid, option); rows[pid].update(state="started", message="Calibration command sent")
+            except HTTPException as e:
+                rows[pid].update(state="failed", message=str(e.detail))
+            except Exception as e:
+                rows[pid].update(state="failed", message=str(e))
+    finally:
+        job["done"] = True
+
+
+@app.post("/api/calibrate-many")
+def calibrate_many(b: CalibManyIn):
+    """Calibrate several printers, one after another with a delay (spreads out the power draw)."""
+    if not b.confirm_clear: raise HTTPException(400, "Confirm you are at the printers and every bed is clear.")
+    option = _option(b); ids = list(dict.fromkeys(b.printers))
+    for i in ids: get_printer(i)
+    jid = uuid.uuid4().hex[:10]
+    jobs[jid] = {"rows": {i: {"printer": i, "state": "queued", "message": "Queued"} for i in ids}, "done": False}
+    for old in list(jobs)[:-20]: jobs.pop(old, None)
+    threading.Thread(target=_run_calib_job, args=(jobs[jid], ids, option, b.stagger), daemon=True).start()
+    return {"job": jid}
 
 
 @app.get("/api/printers/{pid}/raw")
@@ -180,11 +278,14 @@ def list_files(): return [file_out(r) for r in db.execute("SELECT * FROM files O
 
 
 @app.post("/api/files", status_code=201)
-def add_file(file: UploadFile = File(...)):
+def add_file(file: UploadFile = File(...), folder_id: int | None = Form(None), tags: str = Form("")):
     name = re.sub(r"[^A-Za-z0-9._-]", "_", file.filename or "file")[:80]
     if not name.lower().endswith((".3mf", ".gcode")):
         raise HTTPException(400, "Upload a .gcode.3mf or .gcode file.")
-    fid = db.execute("INSERT INTO files(name,size,meta) VALUES(?,0,'{}')", (name,)).lastrowid
+    if folder_id is not None and not db.execute("SELECT 1 FROM folders WHERE id=?", (folder_id,)).fetchone():
+        raise HTTPException(404, "Folder not found")
+    fid = db.execute("INSERT INTO files(name,size,meta,folder_id,tags) VALUES(?,0,'{}',?,?)",
+                     (name, folder_id, json.dumps(clean_tags(tags.split(","))))).lastrowid
     path = FILES / f"{fid}-{name}"
     with open(path, "wb") as f: shutil.copyfileobj(file.file, f)
     try:
@@ -194,6 +295,61 @@ def add_file(file: UploadFile = File(...)):
         raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Could not read this file.")
     db.execute("UPDATE files SET size=?, meta=? WHERE id=?", (path.stat().st_size, json.dumps(meta), fid)); db.commit()
     return file_out(get_file(fid))
+
+
+class FileEdit(BaseModel):
+    folder_id: int | None = None
+    tags: list[str] | None = Field(None, max_length=30)
+
+
+@app.patch("/api/files/{fid}")
+def edit_file(fid: int, b: FileEdit):
+    get_file(fid)
+    if "folder_id" in b.model_fields_set:
+        if b.folder_id is not None and not db.execute("SELECT 1 FROM folders WHERE id=?", (b.folder_id,)).fetchone():
+            raise HTTPException(404, "Folder not found")
+        db.execute("UPDATE files SET folder_id=? WHERE id=?", (b.folder_id, fid))
+    if b.tags is not None:
+        db.execute("UPDATE files SET tags=? WHERE id=?", (json.dumps(clean_tags(b.tags)), fid))
+    db.commit()
+    return file_out(get_file(fid))
+
+
+class FolderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+@app.get("/api/folders")
+def list_folders():
+    return [{"id": r["id"], "name": r["name"]} for r in db.execute("SELECT * FROM folders ORDER BY name COLLATE NOCASE")]
+
+
+@app.post("/api/folders", status_code=201)
+def add_folder(b: FolderIn):
+    try:
+        fid = db.execute("INSERT INTO folders(name) VALUES(?)", (b.name.strip(),)).lastrowid; db.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "A folder with this name already exists.")
+    return {"id": fid, "name": b.name.strip()}
+
+
+@app.patch("/api/folders/{fid}")
+def rename_folder(fid: int, b: FolderIn):
+    try:
+        if not db.execute("UPDATE folders SET name=? WHERE id=?", (b.name.strip(), fid)).rowcount: raise HTTPException(404, "Folder not found")
+        db.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "A folder with this name already exists.")
+    return {"id": fid, "name": b.name.strip()}
+
+
+@app.delete("/api/folders/{fid}")
+def delete_folder(fid: int):
+    """Files in the folder are kept and move to Unfiled."""
+    db.execute("UPDATE files SET folder_id=NULL WHERE folder_id=?", (fid,))
+    if not db.execute("DELETE FROM folders WHERE id=?", (fid,)).rowcount: raise HTTPException(404, "Folder not found")
+    db.commit()
+    return {"ok": True}
 
 
 @app.delete("/api/files/{fid}")
