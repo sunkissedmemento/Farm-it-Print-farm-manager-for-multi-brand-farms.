@@ -1,4 +1,4 @@
-import asyncio, json, re, shutil, sqlite3, threading, time, uuid
+import asyncio, json, re, shutil, sqlite3, threading, time, uuid, ipaddress
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from . import config, gcode
+from .printers import creality_calibration as cc
 from .printer import FIL, Printer
 from .printers import ADAPTERS, CATALOG, PrinterAdapter, create_adapter
 
@@ -24,6 +25,9 @@ for _ddl in ("ALTER TABLE files ADD COLUMN folder_id INTEGER", "ALTER TABLE file
 db.execute("CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE)")
 if "display_name" not in {r[1] for r in db.execute("PRAGMA table_info(files)")}:
     db.execute("ALTER TABLE files ADD COLUMN display_name TEXT")
+for col, ddl in [('api_port','INTEGER NOT NULL DEFAULT 7125'), ('vendor',"TEXT NOT NULL DEFAULT 'Bambu Lab'"), ('configured_model',"TEXT NOT NULL DEFAULT ''")]:
+    if col not in {r[1] for r in db.execute('PRAGMA table_info(printers)')}:
+        db.execute(f'ALTER TABLE printers ADD COLUMN {col} {ddl}')
 db.commit()
 printers: dict[int, PrinterAdapter] = {}
 sockets: set[WebSocket] = set()
@@ -47,6 +51,7 @@ acked: set[int] = set()  # printers whose FAILED state an operator has cleared (
 
 def startable(pid: int, state) -> bool:
     """IDLE/FINISH, or FAILED once the operator has pressed Collected."""
+    if get_printer(pid).snapshot().get("adapter", "bambu_lan") != "bambu_lan": return False
     return (state in SAFE_STATES and (state != "FINISH" or not awaiting_collection(get_printer(pid)))) or (state == "FAILED" and pid in acked)
 
 
@@ -56,10 +61,38 @@ def snap(p):
     if s["online"] and s["print"].get("gcode_state") != "FINISH": finished_collected.pop(p.id, None)
     s["awaiting_collection"] = awaiting_collection(p, s)
     s["acked"] = p.id in acked; s["tags"] = ptags.get(p.id, [])
+    attach_creality_local(s)
+    cc.attach(s)
     return s
 
 
 def snapshots(): return [snap(p) for p in printers.values()]
+
+# Local metadata is not printer configuration or proof of spool presence.
+def creality_local_connection():
+    c = sqlite3.connect(config.DATA_DIR / "farm.db", timeout=5)
+    c.execute("CREATE TABLE IF NOT EXISTS creality_local_filament (identity TEXT, slot TEXT, material TEXT, brand TEXT, color TEXT, PRIMARY KEY(identity,slot))")
+    return c
+
+
+def creality_local_identity(s):
+    return str(s.get("hardware_serial") or s.get("mac") or s.get("serial") or s["ip"])
+
+
+def attach_creality_local(s):
+    if s.get("adapter") != "creality" or not s.get("online"): return
+    f = s.get("print", {}).get("creality_filament")
+    if not f: return
+    try:
+        with creality_local_connection() as c:
+            rows = c.execute("SELECT slot,material,brand,color FROM creality_local_filament WHERE identity=?", (creality_local_identity(s),)).fetchall()
+        c.close()
+        records = {r[0]: dict(material=r[1],brand=r[2],color=r[3]) for r in rows}
+        for slot in f["slots"]:
+            if slot["key"] in records: slot["local"] = records[slot["key"]]
+    except sqlite3.Error:
+        f["local_metadata_unavailable"] = True
+
 
 
 async def broadcaster():
@@ -107,8 +140,11 @@ class NewPrinter(BaseModel):
     adapter: str = "bambu_lan"
     name: str = Field(min_length=1, max_length=40)
     ip: str = Field(pattern=r"^\d{1,3}(\.\d{1,3}){3}$")
-    serial: str = Field(min_length=6, max_length=40)
-    code: str = Field(min_length=4, max_length=64)
+    serial: str = Field("", max_length=40)
+    code: str = Field("", max_length=256)
+    api_port: int = Field(7125, ge=1, le=65535)
+    vendor: str = Field("", max_length=40)
+    configured_model: str = Field("", max_length=80)
 
 
 @app.get("/api/printer-adapters")
@@ -122,13 +158,31 @@ def list_printers(): return snapshots()
 
 @app.post("/api/printers", status_code=201)
 def add_printer(b: NewPrinter):
-    if b.adapter != "bambu_lan" or b.adapter not in ADAPTERS:
+    if b.adapter not in ADAPTERS:
         raise HTTPException(400, "This printer adapter is not available yet.")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", b.serial):
-        raise HTTPException(400, "Serial can only contain letters, numbers, - and _")
+    try: ipaddress.IPv4Address(b.ip)
+    except ValueError: raise HTTPException(400, "Invalid IPv4 address.")
+    if b.adapter == 'bambu_lan':
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,40}", b.serial) or not 4 <= len(b.code.strip()) <= 64:
+            raise HTTPException(400, "Valid Bambu serial and access code required.")
+        serial, vendor, model = b.serial.strip(), 'Bambu Lab', ''
+    elif b.adapter == 'creality':
+        vendor, model = 'Creality', b.configured_model.strip()
+        if model not in ('K1', 'K1 Max', 'K1C', 'K1 SE', 'K2', 'K2 Pro', 'K2 Plus', 'K2 SE', 'Hi', 'K3', 'Ender-3 V3', 'Ender-3 V3 Plus', 'Ender-3 V3 KE', 'Ender-3 V4', 'Ender-5 Max', 'CR-10 SE', 'SPARKX i7'):
+            raise HTTPException(400, 'Select a supported Creality model.')
+        addr = ipaddress.IPv4Address(b.ip)
+        if not any(addr in ipaddress.IPv4Network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+            raise HTTPException(400, 'Use a private LAN IPv4 address.')
+        serial = 'creality-'+b.ip
+        b.api_port = 9999
+        b.code = ''
+    else:
+        vendor, model = b.vendor.strip(), b.configured_model.strip()
+        if not vendor or not model: raise HTTPException(400, "Enter the actual printer brand and model.")
+        serial = 'moonraker-'+b.ip+'-'+str(b.api_port)
     try:
-        cur = db.execute("INSERT INTO printers(name,ip,serial,code,adapter) VALUES(?,?,?,?,?)",
-                         (b.name.strip(), b.ip, b.serial.strip(), b.code.strip(), b.adapter))
+        cur = db.execute("INSERT INTO printers(name,ip,serial,code,adapter,api_port,vendor,configured_model) VALUES(?,?,?,?,?,?,?,?)",
+                         (b.name.strip(), b.ip, serial, b.code.strip(), b.adapter,b.api_port,vendor,model))
         db.commit()
     except sqlite3.IntegrityError:
         raise HTTPException(409, "A printer with this serial is already added")
@@ -139,6 +193,8 @@ def add_printer(b: NewPrinter):
 
 @app.delete("/api/printers/{pid}")
 def remove_printer(pid: int):
+    existing = printers.get(pid)
+    if existing and existing.snapshot().get("adapter") == "creality" and cc.held(existing.ip): raise HTTPException(409, "Verify calibration completion first")
     p = printers.pop(pid, None)
     if not p: raise HTTPException(404, "Printer not found")
     p.stop()
@@ -165,13 +221,32 @@ class CalibIn(BaseModel):
     confirm_clear: bool = False
 
 
+def calibration_reason(s):
+    if not s.get("online"): return "Offline"
+    state = s.get("print", {}).get("gcode_state")
+    if state in ("RUNNING", "PREPARE", "PAUSE"): return {"RUNNING": "Printing", "PREPARE": "Preparing", "PAUSE": "Paused"}[state]
+    if s.get("awaiting_collection"): return "Awaiting collection"
+    if state == "FAILED" and not s.get("acked"): return "Failed - collect first"
+    if s.get("calibration_hold"): return "Calibration pending - verify at printer"
+    if not s.get("capabilities", {}).get("calibration"): return s.get("calibration_reason") or "Remote calibration not supported"
+    if s.get("adapter") == "creality" and state not in ("IDLE", "FINISH"): return "Printer must be idle"
+    if state not in ("IDLE", "FINISH", "FAILED"): return "Not ready: " + str(state or "Unknown")
+    return None
+
+
 def _calib_one(pid: int, option: int):
-    p = get_printer(pid); s = snap(p)
-    if not s["online"]: raise HTTPException(409, "Printer is offline.")
-    if not startable(pid, s["print"].get("gcode_state")):
-        raise HTTPException(409, "Printer must be idle or finished to calibrate. If it shows Failed, press Collected first.")
+    p = get_printer(pid)
     if not p.job_lock.acquire(blocking=False): raise HTTPException(409, "The printer is busy with another request.")
     try:
+        state = snap(p)
+        reason = calibration_reason(state)
+        if reason: raise HTTPException(409, reason)
+        if state.get("adapter") == "creality":
+            try: cc.run(p, state, option)
+            except ValueError as e: raise HTTPException(409, str(e)) from e
+            except Exception as e: raise HTTPException(502, "Calibration outcome uncertain; inspect printer before clearing hold.") from e
+            return
+        if state.get("adapter", "bambu_lan") != "bambu_lan": raise HTTPException(409, "Unsupported calibration adapter")
         if not p.publish({"print": {"sequence_id": "50", "command": "calibration", "option": option}}):
             raise HTTPException(502, "Command could not be sent.")
     finally:
@@ -219,12 +294,76 @@ def calibrate_many(b: CalibManyIn):
     """Calibrate several printers, one after another with a delay (spreads out the power draw)."""
     if not b.confirm_clear: raise HTTPException(400, "Confirm you are at the printers and every bed is clear.")
     option = _option(b); ids = list(dict.fromkeys(b.printers))
-    for i in ids: get_printer(i)
+    for i in ids:
+        state = snap(get_printer(i))
+        reason = calibration_reason(state)
+        if reason: raise HTTPException(409, state["name"] + ": " + reason)
+        if state.get("adapter") == "creality" and option & ~state.get("calibration_mask", 0): raise HTTPException(409, state["name"] + ": selected calibration unsupported")
     jid = uuid.uuid4().hex[:10]
     jobs[jid] = {"rows": {i: {"printer": i, "state": "queued", "message": "Queued"} for i in ids}, "done": False}
     for old in list(jobs)[:-20]: jobs.pop(old, None)
     threading.Thread(target=_run_calib_job, args=(jobs[jid], ids, option, b.stagger), daemon=True).start()
     return {"job": jid}
+
+
+@app.post("/api/printers/{pid}/calibration-confirm")
+def calibration_confirm(pid: int, b: dict):
+    p = get_printer(pid)
+    if b.get("confirm_complete") is not True: raise HTTPException(400, "Confirm calibration has ended at the printer.")
+    if not p.job_lock.acquire(False): raise HTTPException(409, "Printer busy")
+    try:
+        state = p.snapshot()
+        if state.get("adapter") != "creality" or not state.get("online") or state.get("print", {}).get("gcode_state") not in ("IDLE", "FINISH"):
+            raise HTTPException(409, "Printer must be online and idle after calibration.")
+        cc.release(p.ip)
+        return {"ok": True}
+    finally: p.job_lock.release()
+
+
+class CrealityDetectIn(BaseModel):
+    ip: str = Field(max_length=15)
+
+
+@app.post("/api/creality/detect")
+def detect_creality(b: CrealityDetectIn):
+    from .printers.creality_identity import detect
+    try: return detect(b.ip)
+    except ValueError as exc: raise HTTPException(400, str(exc))
+
+
+class CrealityLocalFilamentIn(BaseModel):
+    material: str = Field("", max_length=40)
+    brand: str = Field("", max_length=80)
+    color: str = Field("", max_length=7)
+
+
+@app.put("/api/printers/{pid}/creality-filament/{slot}")
+def creality_local_filament(pid: int, slot: str, b: CrealityLocalFilamentIn):
+    p = get_printer(pid); s = p.snapshot()
+    if s.get("adapter") != "creality" or not s.get("online"):
+        raise HTTPException(409, "Online Creality printer required")
+    f = s.get("print", {}).get("creality_filament", {})
+    if slot not in {x["key"] for x in f.get("slots", [])}:
+        raise HTTPException(404, "Filament slot is not currently reported")
+    color = b.color.strip().upper()
+    if color and not re.fullmatch(r"#[0-9A-F]{6}", color):
+        raise HTTPException(400, "Use #RRGGBB for color")
+    values = (b.material.strip(), b.brand.strip(), color)
+    with creality_local_connection() as c:
+        identity = creality_local_identity(s)
+        if any(values):
+            c.execute("INSERT OR REPLACE INTO creality_local_filament VALUES(?,?,?,?,?)", (identity, slot, *values))
+        else:
+            c.execute("DELETE FROM creality_local_filament WHERE identity=? AND slot=?", (identity, slot))
+    c.close()
+    return {"ok": True, "local_only": True}
+
+
+@app.get("/api/printers/{pid}/creality-diagnostics")
+def creality_diagnostics(pid: int):
+    p = get_printer(pid)
+    if p.snapshot().get("adapter") != "creality": raise HTTPException(404, "Not a Creality adapter")
+    return p.diagnostics()
 
 
 @app.get("/api/printers/{pid}/raw")
@@ -237,6 +376,7 @@ def raw_report(pid: int):
 @app.post("/api/printers/{pid}/control/{action}")
 def control(pid: int, action: str):
     if action not in ("pause", "resume", "stop"): raise HTTPException(400, "Unknown action")
+    if get_printer(pid).snapshot().get("adapter") != "bambu_lan": raise HTTPException(409, "Monitoring-only adapter.")
     if not get_printer(pid).publish({"print": {"sequence_id": "30", "command": action, "param": ""}}):
         raise HTTPException(502, "Command could not be sent.")
     return {"ok": True}
@@ -406,6 +546,13 @@ def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, star
 
 def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None) -> str:
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
+    if s.get("adapter") == "creality":
+        from .printers.creality_dispatch import dispatch
+        if slot != -1: raise HTTPException(400, "Creality uses automatic filament selection.")
+        result = dispatch(p, fpath(f), meta, snap, upload, start, on_progress)
+        if start: finished_collected.pop(pid, None)
+        return result
+    if s.get("adapter") != "bambu_lan": raise HTTPException(409, "Monitoring-only adapter; printing is disabled.")
     if not s["online"]: raise HTTPException(409, "Printer is offline.")
     if not startable(pid, s["print"].get("gcode_state")):
         raise HTTPException(409, "Printer must be idle or finished to start a print. If it shows Failed, press Collected first.")
@@ -471,6 +618,12 @@ def qualify(fid: int):
     meta = json.loads(get_file(fid)["meta"]); out = []
     for p in printers.values():
         s = snap(p); d = s["print"]
+        # Farm-it v0.2.4.1 Creality qualification
+        if s.get("adapter") == "creality":
+            from .printers.batch_visibility import row_for
+            row = row_for(meta, s)
+            if row is not None: out.append(row)
+            continue
         fm, pm = meta.get("model"), s.get("model_short")
         if not fm or not pm or gcode._norm(fm) != pm.lower(): continue
         if s.get("adapter", "bambu_lan") != "bambu_lan": continue
@@ -586,7 +739,12 @@ def _run_job(job: dict, f, b: ManyIn):
                     for left in range(b.stagger, 0, -1):
                         setrow(t.printer, "waiting", f"Starting in {left}s", int((b.stagger - left) * 100 / b.stagger)); time.sleep(1)
             try:
+                creality = get_printer(t.printer).snapshot().get("adapter") == "creality"
                 _start(t.printer, f, t.slot, b.bed_leveling, upload=False, start=True)
+                if creality:
+                    # Native adapter has already confirmed fresh status and unique filename.
+                    setrow(t.printer, "started", "Print started", 100); prev, prev_at = t.printer, time.time()
+                    continue
                 setrow(t.printer, "starting", "Command sent, waiting for the printer to begin…")
                 if _started(t.printer):
                     setrow(t.printer, "started", "Print started", 100); prev, prev_at = t.printer, time.time()
@@ -596,6 +754,8 @@ def _run_job(job: dict, f, b: ManyIn):
                            + (f" The printer reports: {codes}." if codes else ""))
             except Exception as e:
                 fail(t.printer, e)
+                if get_printer(t.printer).snapshot().get("adapter") == "creality" and isinstance(e, HTTPException) and e.status_code in (502,504):
+                    stop = "Stopped after uncertain Creality dispatch. Inspect previous printer before continuing."
     finally:
         job["done"] = True
 
@@ -754,5 +914,9 @@ def collect_all_finished(b: dict):
         try: collect_finished(pid, b); done.append(pid)
         except HTTPException: skipped.append(pid)
     return {"collected": len(done), "skipped": skipped}
+
+# Farm-it v0.2.3 experimental routes
+from .experimental_routes import install as install_experimental_routes
+install_experimental_routes(app, get_printer, get_file, fpath, snap)
 
 app.mount("/static", StaticFiles(directory=config.FRONTEND_DIR), name="static")

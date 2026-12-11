@@ -187,6 +187,12 @@ No fixed release dates. Safety and security are prerequisites throughout develop
 
 Planned: detect completion, verify cooldown and safe positions, request extraction from the assigned ESP32, independently verify a clear plate and extractor home position, record collection, and restart only after all safety checks pass. Repeat until the configured production target is reached. Include authenticated device communication, independent hardware interlocks, emergency stop, timeout and fault handling, persistent cycle tracking, and optional printer-specific G-code post-processing. Stop on uncertainty or failure. Neither physical extraction nor automatic repeat printing is implemented by this patch.
 
+## Phase 4A — Moonraker monitoring (experimental)
+
+A second adapter supports read-only polling of reachable Klipper/Moonraker servers on a trusted LAN. Register the actual vendor and model manually, IPv4 address, Moonraker HTTP port (default 7125), and optional API key. Creality models exposing a compatible Moonraker API may be tested through this adapter; not all Creality printers expose it.
+
+The adapter normalizes printer state, progress, temperatures and file name into the Farm-it dashboard. It does not support print upload/start, pause/resume/stop, calibration, AMS or filament control. Model and G-code compatibility are not automatically verified for this adapter. Bambu LAN remains unchanged. Physical printer validation is required. Do not expose Moonraker or Farm-it to the internet; HTTP traffic is not encrypted.
+
 ## Current limitations and security
 
 Farm-it is an early-stage alpha project, not a production-ready farm controller. The verified automatic AMS workflow targets supported single-filament `.gcode.3mf` jobs with conventional four-slot AMS units. Raw `.gcode` does not support guaranteed automatic AMS mapping. The current file importer selects the first matching sliced plate from a 3MF archive. Multi-filament and dual-nozzle workflows, automatic queue scheduling, and broad firmware compatibility are not yet fully validated or available.
@@ -200,3 +206,60 @@ Feedback, compatibility test results, bug reports, and suggestions for additiona
 ---
 
 **Farm-it — Built for the future of multi-brand 3D printing.**
+
+## v0.2.0-alpha — Native Creality monitoring
+Experimental stock LAN WebSocket port 9999, operator-selected K1, K1 Max, K1C, K2, K2 Pro, K2 Plus, Hi and K3 models. Live telemetry and diagnostic export where firmware supports them. Physical validation pending; Creality print, motion, calibration and filament controls remain disabled. Existing Bambu and Moonraker foundations retained. Generic Klipper development deferred. Use a trusted isolated LAN.
+
+## v0.2.1-alpha — Creality automatic identification
+Detect supported printer models via IP using read-only HTTP /info and WebSocket telemetry. Display reported identity fields, keep manual fallback and existing hardware command restrictions. Unknown model codes are not guessed. Physical verification pending.
+
+
+## v0.2.1.1-alpha - Creality model identification hotfix
+Expanded model code lookup and hostname inference, including observed F009 / Ender-3 V4 hostname pairing (not a verified code mapping). Separate display and printer firmware, retain conflict detection and monitoring-only restrictions. Hardware validation pending.
+
+
+## v0.2.1.2-alpha - IP-first registration
+Detect Creality by IP before selecting brand, autofill model and hostname, preserve manual Bambu registration and credentials. Refresh cached identity script. Hardware validation pending.
+
+
+## v0.2.2-alpha - Creality filament monitoring
+Read-only CFS and external spool telemetry in the existing filament display. Material, color, vendor, selected slot and remaining percentage are displayed when reported. Unknown presence remains unknown; local annotations are stored in Farm-it only and never sent to printers. Existing Bambu AMS behavior retained. Hardware validation pending; Creality remote printing and filament actuation remain disabled.
+
+
+## v0.2.3-alpha - Experimental Creality printing and Bambu discovery
+IP-first Bambu discovery listens for local SSDP announcements; LAN code is still required. Experimental single-printer external-spool raw G-code upload/start and pause/resume/stop are opt-in per IP, with compatibility and state checks. Not hardware validated. CFS actuation, calibration, batch printing and full parity remain roadmap items. No generic Klipper changes.
+
+
+## v0.2.4-alpha - Unified print dispatch (experimental)
+Creality uses the existing single-printer Send Print dialog with opt-in supervision, verified model/nozzle/material, external spool only, and explicit color substitution consent. CFS candidate ranking is read-only. CFS mapping, batch dispatch, heating sequencing and calibration remain disabled pending hardware validation. Shared printer list tracks align AMS/CFS cells. Bambu routes and discovery retained.
+
+
+## v0.2.4.1-alpha - Creality dispatch corrections (experimental)
+Single sliced plate .gcode.3mf extraction, manual installed-nozzle confirmation if telemetry is missing, same-material ranking, supervised K2-family single-filament CFS mapping and printer file-list verification. Matching Creality printers appear in batch qualification with a single-print shortcut; unattended and batch Creality starts remain disabled. Shared AMS/CFS layout and labels. Hardware validation pending.
+
+
+## v0.2.6.2-alpha - Local-source recovery and telemetry-first printing
+Consolidates the missing v0.2.5 settings layer with v0.2.6 nozzle normalization. Native Creality telemetry takes priority; manual nozzle configuration is a fallback only. Persistent supervised single-printer enablement replaces START-TEST. Bambu code retained. Creality CFS mapping remains experimental; batch starts, calibration and independent CFS loading confirmation remain pending.
+
+## v0.2.7-alpha — Experimental Creality batch dispatch
+- Creality now participates in the shared qualification, upload-only and batch start workflow.
+- Missing nozzle telemetry defaults to 0.4 mm; live readings and explicit overrides take precedence. Conflicting telemetry blocks printing. Verify physical nozzles before dispatch.
+- Printing and same-material color substitution default on for Creality devices without saved preferences; explicit saved choices remain effective.
+- Batch uses existing stagger and heating wait logic. Upload sessions are in memory, expire after one hour and are consumed before start. Restart requires reupload.
+- Single-filament K2-family CFS mapping remains experimental; no automatic retry, independent load confirmation, or multi-color support. Bed preparation follows the native self-test/file behavior. Hardware validation pending.
+
+
+## v0.2.8-alpha - Calibration eligibility and UI
+
+- Calibration uses its own readiness and capability checks, independent of print eligibility.
+- Group selection adds search, sorting, status reasons and persistent selections while filtering.
+- Bambu calibration retains its existing command and staggered dispatch.
+- Native Creality standalone calibration remains disabled until its LAN command and firmware behavior are verified.
+
+
+## v0.2.9-alpha — Creality capability-checked calibration
+
+- Shared individual/group calibration for native Creality LAN printers that expose G28 and BED_MESH_CALIBRATE and/or SHAPER_CALIBRATE in their read-only command help. Probes HTTP ports 80, 7125 and 4408; no root access or generic Moonraker control adapter required. Uses the existing native WebSocket gcodeCmd channel to dispatch a single fixed script.
+- Unsupported operations are disabled; motor noise cancellation remains Bambu-only. Mixed groups use the common supported options.
+- Creality calibration dispatch is experimental: exposed commands do not prove physical behavior or acceptance of multi-line scripts. No SAVE_CONFIG or automatic retries. Confirm completion locally and clear the persistent Farm-it hold before printing. No claim of saved calibration results.
+- Live hardware and full integration testing are pending. Stock firmware that hides command help remains unavailable.

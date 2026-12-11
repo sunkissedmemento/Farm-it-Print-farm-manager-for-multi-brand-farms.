@@ -2,3 +2,7 @@ data/*
 !data/.gitkeep
 .venv/
 __pycache__/
+farmit-backup-*/
+farmit-*-backup-*/
+farmit-backup-*/
+farmit-*-backup-*/
