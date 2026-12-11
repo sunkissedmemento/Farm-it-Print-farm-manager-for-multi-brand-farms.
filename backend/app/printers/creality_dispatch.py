@@ -13,6 +13,7 @@ _lock = threading.Lock()
 def checked(meta, state):
     cfg = prefs.get(state)
     errors = cp.check(meta, state, allow_color=cfg['substitute'], manual_nozzle=cfg['nozzle'])
+    if state.get('filament_hold') or state.get('calibration_hold'): errors.append('Maintenance operation pending verification.')
     if not cfg['enabled']: errors.append('Printing disabled in printer settings.')
     return errors, cp.selection(meta, state)
 

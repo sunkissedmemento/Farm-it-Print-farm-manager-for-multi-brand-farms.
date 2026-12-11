@@ -263,3 +263,24 @@ Consolidates the missing v0.2.5 settings layer with v0.2.6 nozzle normalization.
 - Unsupported operations are disabled; motor noise cancellation remains Bambu-only. Mixed groups use the common supported options.
 - Creality calibration dispatch is experimental: exposed commands do not prove physical behavior or acceptance of multi-line scripts. No SAVE_CONFIG or automatic retries. Confirm completion locally and clear the persistent Farm-it hold before printing. No claim of saved calibration results.
 - Live hardware and full integration testing are pending. Stock firmware that hides command help remains unavailable.
+
+## v0.2.9.1-alpha — Native calibration fallback
+
+- Recognized Creality printers can attempt supervised individual native bed leveling (`autoLevel: 1`) when command discovery is unavailable. This command is reverse-engineered from K2 Plus firmware, not verified for every model. No automatic retries. Group fallback remains blocked; confirmed command-list capabilities retain group support. Verify completion physically and clear the existing calibration hold.
+- Corrected calibration tooltip and printer detail identity/nozzle fallback labels.
+
+## v0.2.9.2-alpha - Calibration lifecycle
+
+Calibration no longer requires print collection. Group calibration includes capability-checked Creality native leveling. Pending calibration blocks dispatch; fresh verified completion releases the hold. Known Bambu maintenance files do not require collection. Creality automatic release requires explicit success telemetry; firmware without it needs local recovery confirmation. Existing pending holds without lifecycle evidence require recovery. Hardware testing pending.
+
+## v0.2.9.3-alpha — Calibration eligibility hotfix
+- Accepts v0.2.9.1 or v0.2.9.2 source files; restores collection-independent calibration.
+- Backend publishes individual and group eligibility; tested K2 native leveling may join groups. Other unverified native fallback models remain individual-only.
+- Calibration dialog reports UI and server versions; root HTML is not cached.
+- Printing, paused, offline, failed or unverified calibration states remain blocked. A clear bed is required. Completion still requires verified telemetry or manual recovery.
+
+## v0.2.10-alpha - Filament operations and group collection
+- Shared individual/group AMS and experimental K2-family CFS load/unload using reported hardware slot identifiers.
+- Creality feed/retract requires supervised physical verification; persistent maintenance hold prevents print dispatch until resolved. No automatic retries. External spool and other models remain unsupported for remote filament motion until validated.
+- Selective collection of finished and failed prints, with clear-bed confirmation; recognized calibration jobs excluded.
+- Retains v0.2.9.3 calibration logic.

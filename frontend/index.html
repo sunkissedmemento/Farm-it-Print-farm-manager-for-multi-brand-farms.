@@ -190,7 +190,7 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <div class="tagrow" id="esug"></div>
 <p class="err" id="eerr" role="alert"></p>
 <div class="acts"><button type="button" class="btn" id="ecancel">Cancel</button><button class="btn primary" id="esave">Save</button></div></form></dialog>
-<dialog id="gcdlg" class="wide"><form id="gcform" method="dialog"><h2 class="t">Calibrate several printers</h2>
+<dialog id="gcdlg" class="wide"><form id="gcform" method="dialog"><h2 class="t">Calibrate several printers</h2><p class="sub" id="calBuild">Calibration UI v0.2.10-alpha</p>
 <p>Printers start with a configurable delay. This does not guarantee non-overlapping power draw. Quick select:</p>
 <div class="tagrow"><button type="button" class="tag" id="gcall">All ready</button><button type="button" class="tag" id="gcnone">None</button><span id="gctags" class="tagrow" style="margin:0"></span></div>
 <div class="farm-select-card"><div class="farm-select-toolbar"><input type="search" id="gcsearch" placeholder="Search printers" aria-label="Search printers"><select id="gcsort" aria-label="Sort printers"><option value="name">Name A–Z</option><option value="model">Model</option><option value="availability">Availability</option></select></div><div id="gclist" style="max-height:320px;overflow:auto"></div><p id="gccount" class="sub" aria-live="polite"></p></div>
@@ -227,7 +227,7 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 const $=id=>document.getElementById(id);
 let list=[],files=[],filter='all',view='printers',pid=null,fslot=null,fpid=null,V=null,okCheck=false;
 const MATS=['PLA','PETG','ABS','ASA','TPU','PC','PA','PVA'];
-const STATES={CALIBRATING:['Calibration pending','--warn'],RUNNING:['Printing','--run'],PAUSE:['Paused','--warn'],FAILED:['Failed','--bad'],FINISH:['Finished','--ok'],IDLE:['Idle','--ok'],PREPARE:['Preparing','--run']};
+const STATES={CALIBRATING:['Calibrating','--warn'],RUNNING:['Printing','--run'],PAUSE:['Paused','--warn'],FAILED:['Failed','--bad'],FINISH:['Finished','--ok'],IDLE:['Idle','--ok'],PREPARE:['Preparing','--run']};
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let sayT;function say(m){$('live').textContent=m;clearTimeout(sayT);sayT=setTimeout(()=>$('live').textContent='Live',6000);}
 const t=v=>v==null||isNaN(v)?'–':Math.round(v)+'°';
@@ -254,7 +254,7 @@ const slotPresent=(d,slot)=>{const a=d.ams||{};
  if(slot===254)return (a.ams||[]).length||!Number.isInteger(d.hw_switch_state)?null:(d.hw_switch_state&1)===1;
  const n=parseInt(a.tray_exist_bits,16);return isNaN(n)?null:Math.floor(n/2**slot)%2===1;};
 let qual={};
-const ready=p=>p.capabilities?.remote_print!==false&&p.online&&!p.awaiting_collection&&(['IDLE','FINISH'].includes(p.print.gcode_state)||(p.print.gcode_state==='FAILED'&&!!p.acked));
+const ready=p=>!p.filament_hold&&!p.calibration_hold&&p.capabilities?.remote_print!==false&&p.online&&!p.awaiting_collection&&(['IDLE','FINISH'].includes(p.print.gcode_state)||(p.print.gcode_state==='FAILED'&&!!p.acked));
 const MODS={3:'Motion',5:'Main board',7:'AMS',8:'Toolhead',12:'Camera'};
 function alertsHtml(d,acked){
  if(acked&&d.gcode_state==='FAILED')return `<div class="okmsg">Failure cleared by operator. Ready for a new print.</div>`;
@@ -283,7 +283,7 @@ function tile(p){
  <div><small>Bed</small><span>${t(d.bed_temper)}${d.bed_target_temper>0?` <em>/${t(d.bed_target_temper)}</em>`:''}</span></div>
  <div><small>Chamber</small><span>${t(d.chamber_temper)}</span></div></div>
  ${fil(p)}
- <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${p.calibration_hold?`<button class="btn sm" data-cal-confirm="${p.id}">Verify calibration complete</button>`:''}<button class="btn sm" data-farm-rename-printer="${p.id}">Rename</button>${p.awaiting_collection?`<button class="btn sm" data-farm-collect="${p.id}">Collected</button>`:''}${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm" data-am-action="load" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Load</button><button class="btn sm" data-am-action="unload" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Unload</button><button class="btn sm" data-cal="${p.id}" ${calReason(p)?'disabled':''} title="Bed leveling, vibration and motor noise calibration">Calibrate</button><button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
+ <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${p.filament_hold?`<button class="btn sm" data-feed-confirm="${p.id}">Verify filament operation</button>`:''}${p.calibration_hold?`<button class="btn sm" data-cal-confirm="${p.id}">Resolve calibration status</button>`:''}<button class="btn sm" data-farm-rename-printer="${p.id}">Rename</button>${p.awaiting_collection?`<button class="btn sm" data-farm-collect="${p.id}">Collected</button>`:''}${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm" data-am-action="load" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Load</button><button class="btn sm" data-am-action="unload" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Unload</button><button class="btn sm" data-cal="${p.id}" ${calReason(p)?'disabled':''} title="${esc(calReason(p)||p.calibration_reason||'Bed leveling, vibration and motor noise calibration')}">Calibrate</button><button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
 const ORD={idle:0,printing:1,attention:2,off:3};
 function sortedPrinters(a,mode){const nm=(x,y)=>x.name.localeCompare(y.name,undefined,{numeric:true});
  const by={name:nm,status:(x,y)=>ORD[cls(x)]-ORD[cls(y)]||nm(x,y),
@@ -550,38 +550,39 @@ $('eform').onsubmit=async e=>{e.preventDefault();$('esave').disabled=true;$('eer
   if(!r.ok){$('eerr').textContent=await err(r);return;}
   $('edlg').close();if(ekind==='f')await loadFiles();else{const p=list.find(x=>x.id===eid);if(p)p.tags=(await r.json()).tags;render();}
  }catch{$('eerr').textContent='Cannot reach the Bambu Farm server.';}finally{$('esave').disabled=false;}};
-function openCal(id){const p=list.find(x=>x.id===id);if(!p||calReason(p)){say(p?calReason(p):'Printer not found');return;}calpid=id;$('cform').reset();const mask=p.adapter==='creality'?(p.calibration_mask||0):14;for(const [id,bit] of [['cbed',2],['cvib',4],['cmot',8]]){$(id).disabled=!(mask&bit);$(id).checked=!!(mask&bit);}$('cerr').textContent='';
+function openCal(id){const p=list.find(x=>x.id===id);if(!p||calReason(p)){say(p?calReason(p):'Printer not found');return;}calpid=id;$('cform').reset();const mask=p.adapter==='creality'?(p.calibration_mask||0):14;for(const [id,bit] of [['cbed',2],['cvib',4],['cmot',8]]){$(id).disabled=!(mask&bit);$(id).checked=!!(mask&bit);}$('cerr').textContent=p.calibration_experimental?'Experimental native bed leveling: verify the correct printer, clear its bed, and remain beside it. Farm-it monitors completion.':'';
  $('ctitle').textContent='Calibrate '+list.find(x=>x.id===id).name;$('ccgo').disabled=true;$('cdlg').showModal();}
 const calSync=()=>{$('ccgo').disabled=!$('cclear').checked||!($('cbed').checked||$('cvib').checked||$('cmot').checked);};
 ['cbed','cvib','cmot','cclear'].forEach(id=>$(id).onchange=calSync);$('ccancel').onclick=()=>$('cdlg').close();
 $('cform').onsubmit=async e=>{e.preventDefault();$('ccgo').disabled=true;$('cerr').textContent='';
  try{const r=await fetch(`/api/printers/${calpid}/calibrate`,{method:'POST',headers:JH,body:JSON.stringify({bed_leveling:$('cbed').checked,vibration:$('cvib').checked,motor_noise:$('cmot').checked,confirm_clear:true})});
   if(!r.ok){$('cerr').textContent=await err(r);calSync();return;}
-  $('cdlg').close();say('Calibration command sent. Verify completion at the printer; command delivery is not proof of calibration.');
+  $('cdlg').close();say('Calibration started; Farm-it monitors completion. Verify locally only if telemetry is inconclusive.');
  }catch{$('cerr').textContent='Cannot reach the Bambu Farm server.';calSync();}};
 
 /* calibrate several printers */
 let gcSel=new Set(), gcRunning=false;
 const GC_CLS={queued:'note',waiting:'note',started:'okmsg',failed:'warn'};
 function calReason(p){
+ if(Object.prototype.hasOwnProperty.call(p,"calibration_unavailable_reason"))return p.calibration_unavailable_reason||"";
  if(!p.online)return 'Offline';
  const state=p.print?.gcode_state;
  if(['RUNNING','PREPARE','PAUSE'].includes(state))return {RUNNING:'Printing',PREPARE:'Preparing',PAUSE:'Paused'}[state];
- if(p.awaiting_collection)return 'Awaiting collection';
- if(state==='FAILED'&&!p.acked)return 'Failed - collect first';
- if(p.calibration_hold)return 'Calibration pending - verify at printer';
+ if(state==='FAILED')return 'Failed - resolve printer error first';
+ if(p.calibration_hold)return 'Calibration in progress or unverified';
  if(!p.capabilities?.calibration)return p.calibration_reason||'Remote calibration not supported';
  if(p.adapter==='creality'&&!['IDLE','FINISH'].includes(state))return 'Printer must be idle';
  if(!['IDLE','FINISH','FAILED'].includes(state))return 'Not ready: '+(state||'Unknown');
  return '';
 }
+function groupCalReason(p){if(Object.prototype.hasOwnProperty.call(p,'group_calibration_unavailable_reason'))return p.group_calibration_unavailable_reason||'';return calReason(p)||(p.calibration_experimental&&String(p.model_short||'').trim().toLowerCase()!=='k2'?'Native group calibration not verified for this model':'');}
 function gcRender(){
- const eligible=new Set(list.filter(p=>!calReason(p)).map(p=>p.id));
+ const eligible=new Set(list.filter(p=>!groupCalReason(p)).map(p=>p.id));
  gcSel=new Set([...gcSel].filter(id=>eligible.has(id)));
  $('gctags').innerHTML=[...new Set(list.flatMap(p=>p.tags||[]))].sort().map(t=>`<button type="button" class="tag" data-gtag="${esc(t)}">${esc(t)}</button>`).join('');
  const q=$('gcsearch').value.toLowerCase().trim(), sort=$('gcsort').value;
- const rows=list.filter(p=>[p.name,modelLabel(p),(p.tags||[]).join(' '),calReason(p)||'Ready'].join(' ').toLowerCase().includes(q)).sort((a,b)=>{const key=p=>sort==='model'?modelLabel(p):sort==='availability'?(calReason(p)?'1 '+calReason(p):'0 Ready'):p.name;return key(a).localeCompare(key(b),undefined,{numeric:true});});
- $('gclist').innerHTML='<table class="farm-select-table"><thead><tr><th></th><th>Printer Model</th><th>Printer Name</th><th>Tags</th><th>Availability</th></tr></thead><tbody>'+rows.map(p=>{const why=calReason(p),ok=!why;return `<tr><td><input type="checkbox" data-gp="${p.id}" aria-label="Select ${esc(p.name)}" ${ok&&!gcRunning?'':'disabled'} ${ok&&gcSel.has(p.id)?'checked':''}></td><td>${esc(modelLabel(p))}</td><td><b>${esc(p.name)}</b></td><td>${esc((p.tags||[]).join(', ')||'—')}</td><td class="${ok?'good':'sub'}">${esc(why||'Ready')}</td></tr>`;}).join('')+'</tbody></table>';
+ const rows=list.filter(p=>[p.name,modelLabel(p),(p.tags||[]).join(' '),groupCalReason(p)||'Ready'].join(' ').toLowerCase().includes(q)).sort((a,b)=>{const key=p=>sort==='model'?modelLabel(p):sort==='availability'?(groupCalReason(p)?'1 '+groupCalReason(p):'0 Ready'):p.name;return key(a).localeCompare(key(b),undefined,{numeric:true});});
+ $('gclist').innerHTML='<table class="farm-select-table"><thead><tr><th></th><th>Printer Model</th><th>Printer Name</th><th>Tags</th><th>Availability</th></tr></thead><tbody>'+rows.map(p=>{const why=groupCalReason(p),ok=!why;return `<tr><td><input type="checkbox" data-gp="${p.id}" aria-label="Select ${esc(p.name)}" ${ok&&!gcRunning?'':'disabled'} ${ok&&gcSel.has(p.id)?'checked':''}></td><td>${esc(modelLabel(p))}</td><td><b>${esc(p.name)}</b></td><td>${esc((p.tags||[]).join(', ')||'—')}</td><td class="${ok?'good':'sub'}">${esc(why||'Ready')}</td></tr>`;}).join('')+'</tbody></table>';
  if(!rows.length)$('gclist').innerHTML='<p class="sub">No matching printers.</p>';
  $('gccount').textContent=rows.length+' of '+list.length+' printers displayed';gcSync();
 }
@@ -591,16 +592,16 @@ function gcSync(){const n=gcSel.size;
  $('gcgo').disabled=gcRunning||!n||!$('gcclear').checked||!($('gcbed').checked||$('gcvib').checked||$('gcmot').checked);
  $('gcgo').textContent=n?`Calibrate ${n} printer${n>1?'s':''}`:'Calibrate';
 }
-function openGroupCal(){if(gcRunning)return;gcSel=new Set(list.filter(p=>!calReason(p)).map(p=>p.id));$('gcsearch').value='';for(const id of ['gcbed','gcvib','gcmot'])$(id).checked=true;$('gcclear').checked=false;$('gcres').innerHTML='';$('gcerr').textContent='';gcRender();$('gcdlg').showModal();}
+function openGroupCal(){if(gcRunning)return;fetch('/api/version',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(v=>{const el=$('calBuild');if(el)el.textContent='Calibration UI v0.2.10-alpha | Server '+(v?.version||'older / unknown - restart Farm-it');}).catch(()=>{});gcSel=new Set(list.filter(p=>!groupCalReason(p)).map(p=>p.id));$('gcsearch').value='';for(const id of ['gcbed','gcvib','gcmot'])$(id).checked=true;$('gcclear').checked=false;$('gcres').innerHTML='';$('gcerr').textContent='';gcRender();$('gcdlg').showModal();}
 $('calmany').onclick=()=>{if(!list.length){say('Add a printer first');return;}openGroupCal();};
 $('gclist').onchange=e=>{const c=e.target.closest('[data-gp]');if(c&&!gcRunning){if(c.checked)gcSel.add(+c.dataset.gp);else gcSel.delete(+c.dataset.gp);gcSync();}};
 $('gcsearch').oninput=gcRender;$('gcsort').onchange=gcRender;
 ['gcbed','gcvib','gcmot','gcclear'].forEach(id=>$(id).onchange=gcSync);
-$('gcall').onclick=()=>{if(!gcRunning){gcSel=new Set(list.filter(p=>!calReason(p)).map(p=>p.id));gcRender();}};
+$('gcall').onclick=()=>{if(!gcRunning){gcSel=new Set(list.filter(p=>!groupCalReason(p)).map(p=>p.id));gcRender();}};
 $('gcnone').onclick=()=>{if(!gcRunning){gcSel=new Set();gcRender();}};
-$('gctags').onclick=e=>{const b=e.target.closest('[data-gtag]');if(!b||gcRunning)return;list.filter(p=>!calReason(p)&&(p.tags||[]).includes(b.dataset.gtag)).forEach(p=>gcSel.add(p.id));gcRender();};
+$('gctags').onclick=e=>{const b=e.target.closest('[data-gtag]');if(!b||gcRunning)return;list.filter(p=>!groupCalReason(p)&&(p.tags||[]).includes(b.dataset.gtag)).forEach(p=>gcSel.add(p.id));gcRender();};
 $('gcclose').onclick=()=>$('gcdlg').close();
-let gcLast='';setInterval(()=>{if(!$('gcdlg').open||gcRunning)return;const key=JSON.stringify(list.map(p=>[p.id,calReason(p),p.calibration_mask]));if(key!==gcLast){gcLast=key;gcRender();}},1500);
+let gcLast='';setInterval(()=>{if(!$('gcdlg').open||gcRunning)return;const key=JSON.stringify(list.map(p=>[p.id,groupCalReason(p),p.calibration_mask]));if(key!==gcLast){gcLast=key;gcRender();}},1500);
 $('gcform').onsubmit=async e=>{e.preventDefault();if(gcRunning)return;gcRender();if($('gcgo').disabled)return;gcRunning=true;gcRender();$('gcerr').textContent='';$('gcres').innerHTML='<p class="sub">Working…</p>';
  try{const r=await fetch('/api/calibrate-many',{method:'POST',headers:JH,body:JSON.stringify({printers:[...gcSel],bed_leveling:$('gcbed').checked,vibration:$('gcvib').checked,motor_noise:$('gcmot').checked,confirm_clear:true,stagger:Math.max(0,Math.min(600,+$('gcdelay').value||0))})});
   if(!r.ok){$('gcres').innerHTML='';$('gcerr').textContent=await err(r);gcSync();return;}
@@ -621,13 +622,13 @@ amDialog.innerHTML=`<form id="amform"><h2 id="amtitle">Filament management</h2>
 <div id="amresult" aria-live="polite"></div><div class="btns"><button type="button" class="btn" id="amclose">Close</button><button class="btn primary" id="amgo" type="submit">Start</button></div></form>`;
 document.body.append(amDialog);
 let amId=null, amRunning=false;
-const amEligible=p=>p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&['P1S','P1P'].includes(p.model_short)&&(p.print.ams?.ams||[]).length>0;
-const amSlots=p=>slotsOf(p).filter(s=>s.slot>=0&&s.slot<16&&slotPresent(p.print,s.slot)===true);
+const amEligible=p=>!p.filament_hold&&!p.calibration_hold&&(p.adapter==='creality'?p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&!!p.creality_feed_slots?.length:p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&['P1S','P1P'].includes(p.model_short)&&(p.print.ams?.ams||[]).length>0);
+const amSlots=p=>p.adapter==='creality'?(p.creality_feed_slots||[]).map(x=>({slot:x.key,label:x.label,type:x.material})):slotsOf(p).filter(s=>s.slot>=0&&s.slot<16&&slotPresent(p.print,s.slot)===true);
 function amDraw(){
  const load=$('amaction').value==='load',tag=$('amtag').value;
  const ps=list.filter(p=>(amId===null||p.id===amId)&&(!tag||(p.tags||[]).includes(tag)));
- $('amrows').innerHTML=ps.map(p=>{const slots=amSlots(p),ok=amEligible(p)&&(!load||slots.length>0);
- const opts=slots.map(s=>`<option value="${s.slot}">${esc(s.label)} · ${esc(s.type)}</option>`).join('');
+ $('amrows').innerHTML=ps.map(p=>{const slots=amSlots(p),ok=amEligible(p)&&(load?slots.length>0:p.adapter!=='creality'||p.creality_feed_slots.filter(x=>x.active).length===1);
+ const opts=slots.map(s=>`<option value="${esc(String(s.slot))}">${esc(s.label)} · ${esc(s.type)}</option>`).join('');
  return `<div class="mrow"><label><input type="checkbox" data-am-p="${p.id}" ${ok?'checked':'disabled'}> ${esc(p.name)} <small>${ok?'Ready':'Unavailable'}</small></label>${load?`<select data-am-slot="${p.id}" ${ok?'':'disabled'}>${opts}</select>`:''}</div>`;}).join('')||'<p>No printers match.</p>';
  amSync();
 }
@@ -646,7 +647,7 @@ $('grid').addEventListener('click',e=>{const b=e.target.closest('[data-am-action
 const amGroup=document.createElement('button');amGroup.className='btn';amGroup.textContent='Filament management';amGroup.type='button';amGroup.onclick=()=>amOpen();$('calmany').after(amGroup);
 $('amform').onsubmit=async e=>{
  e.preventDefault();if(amRunning||!$('amclear').checked)return;
- const targets=[...amDialog.querySelectorAll('[data-am-p]:checked')].map(x=>({printer:+x.dataset.amP,slot:$('amaction').value==='load'?+amDialog.querySelector(`[data-am-slot="${x.dataset.amP}"]`).value:null}));
+ const targets=[...amDialog.querySelectorAll('[data-am-p]:checked')].map(x=>({printer:+x.dataset.amP,slot:$('amaction').value==='load'?(list.find(p=>p.id===+x.dataset.amP)?.adapter==='creality'?amDialog.querySelector(`[data-am-slot="${x.dataset.amP}"]`).value:+amDialog.querySelector(`[data-am-slot="${x.dataset.amP}"]`).value):null}));
  if(!targets.length)return;
  amRunning=true;amSync();$('amresult').textContent='Submitting…';
  try{const r=await fetch('/api/filament-many',{method:'POST',headers:JH,body:JSON.stringify({action:$('amaction').value,targets,confirm_clear:true,stagger:Math.max(0,Math.min(600,+$('amdelay').value||0))})});
@@ -680,4 +681,5 @@ render();loadFiles();connect();
 <script src="/static/farmit-filament.js?v=022"></script>
 <script src="/static/farmit-parity-test.js?v=023"></script>
 <script src="/static/farmit-unified-print.js?v=027"></script>
+<script src="/static/farmit-group-collect.js?v=0210"></script>
 </body></html>

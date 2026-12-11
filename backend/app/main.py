@@ -7,6 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from . import config, gcode
 from .printers import creality_calibration as cc
+from .printers import creality_feed as cf
 from .printer import FIL, Printer
 from .printers import ADAPTERS, CATALOG, PrinterAdapter, create_adapter
 
@@ -51,7 +52,8 @@ acked: set[int] = set()  # printers whose FAILED state an operator has cleared (
 
 def startable(pid: int, state) -> bool:
     """IDLE/FINISH, or FAILED once the operator has pressed Collected."""
-    if get_printer(pid).snapshot().get("adapter", "bambu_lan") != "bambu_lan": return False
+    if cf.held(get_printer(pid).ip): return False
+    if get_printer(pid).snapshot().get("adapter", "bambu_lan") != "bambu_lan" or cc.held(get_printer(pid).ip): return False
     return (state in SAFE_STATES and (state != "FINISH" or not awaiting_collection(get_printer(pid)))) or (state == "FAILED" and pid in acked)
 
 
@@ -59,10 +61,21 @@ def snap(p):
     s = p.snapshot(); s["brands"] = brands.get(p.id, {})
     if s["online"] and s["print"].get("gcode_state") != "FAILED": acked.discard(p.id)  # new job/state: ack no longer applies
     if s["online"] and s["print"].get("gcode_state") != "FINISH": finished_collected.pop(p.id, None)
-    s["awaiting_collection"] = awaiting_collection(p, s)
     s["acked"] = p.id in acked; s["tags"] = ptags.get(p.id, [])
     attach_creality_local(s)
     cc.attach(s)
+    pending, completed = cc.observe(p,s)
+    s['calibration_hold'] = pending
+    s['filament_hold'] = cf.held(p.ip)
+    s['creality_feed_slots'] = cf.slots(s)
+    if completed and s['print'].get('gcode_state') == 'FINISH':
+        finished_collected[p.id] = finish_key(s['print'])
+    s['awaiting_collection'] = awaiting_collection(p,s)
+    if pending and s.get('online') and s['print'].get('gcode_state') not in ('RUNNING','PREPARE','PAUSE','FAILED'):
+        s['print']['gcode_state'] = 'CALIBRATING'
+    s['calibration_unavailable_reason'] = calibration_reason(s)
+    s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
+    s['farmit_version'] = '0.2.10-alpha'
     return s
 
 
@@ -194,7 +207,8 @@ def add_printer(b: NewPrinter):
 @app.delete("/api/printers/{pid}")
 def remove_printer(pid: int):
     existing = printers.get(pid)
-    if existing and existing.snapshot().get("adapter") == "creality" and cc.held(existing.ip): raise HTTPException(409, "Verify calibration completion first")
+    if existing and cf.held(existing.ip): raise HTTPException(409, "Verify filament operation first")
+    if existing and cc.held(existing.ip): raise HTTPException(409, "Verify calibration completion first")
     p = printers.pop(pid, None)
     if not p: raise HTTPException(404, "Printer not found")
     p.stop()
@@ -225,12 +239,20 @@ def calibration_reason(s):
     if not s.get("online"): return "Offline"
     state = s.get("print", {}).get("gcode_state")
     if state in ("RUNNING", "PREPARE", "PAUSE"): return {"RUNNING": "Printing", "PREPARE": "Preparing", "PAUSE": "Paused"}[state]
-    if s.get("awaiting_collection"): return "Awaiting collection"
-    if state == "FAILED" and not s.get("acked"): return "Failed - collect first"
+    if state == "FAILED": return "Failed - resolve printer error first"
+    if s.get("filament_hold"): return "Filament operation pending"
     if s.get("calibration_hold"): return "Calibration pending - verify at printer"
     if not s.get("capabilities", {}).get("calibration"): return s.get("calibration_reason") or "Remote calibration not supported"
     if s.get("adapter") == "creality" and state not in ("IDLE", "FINISH"): return "Printer must be idle"
     if state not in ("IDLE", "FINISH", "FAILED"): return "Not ready: " + str(state or "Unknown")
+    return None
+
+
+def group_calibration_reason(s):
+    reason = calibration_reason(s)
+    if reason: return reason
+    if s.get("calibration_experimental") and str(s.get("model_short", "")).strip().lower() != "k2":
+        return "Native group calibration not verified for this model"
     return None
 
 
@@ -247,6 +269,7 @@ def _calib_one(pid: int, option: int):
             except Exception as e: raise HTTPException(502, "Calibration outcome uncertain; inspect printer before clearing hold.") from e
             return
         if state.get("adapter", "bambu_lan") != "bambu_lan": raise HTTPException(409, "Unsupported calibration adapter")
+        cc.reserve(p.ip, state)
         if not p.publish({"print": {"sequence_id": "50", "command": "calibration", "option": option}}):
             raise HTTPException(502, "Command could not be sent.")
     finally:
@@ -296,7 +319,7 @@ def calibrate_many(b: CalibManyIn):
     option = _option(b); ids = list(dict.fromkeys(b.printers))
     for i in ids:
         state = snap(get_printer(i))
-        reason = calibration_reason(state)
+        reason = group_calibration_reason(state)
         if reason: raise HTTPException(409, state["name"] + ": " + reason)
         if state.get("adapter") == "creality" and option & ~state.get("calibration_mask", 0): raise HTTPException(409, state["name"] + ": selected calibration unsupported")
     jid = uuid.uuid4().hex[:10]
@@ -313,9 +336,11 @@ def calibration_confirm(pid: int, b: dict):
     if not p.job_lock.acquire(False): raise HTTPException(409, "Printer busy")
     try:
         state = p.snapshot()
-        if state.get("adapter") != "creality" or not state.get("online") or state.get("print", {}).get("gcode_state") not in ("IDLE", "FINISH"):
+        if state.get("adapter", "bambu_lan") not in ("creality", "bambu_lan") or not state.get("online") or state.get("print", {}).get("gcode_state") not in ("IDLE", "FINISH"):
             raise HTTPException(409, "Printer must be online and idle after calibration.")
+        if not cc.held(p.ip): raise HTTPException(409, "No calibration pending")
         cc.release(p.ip)
+        if state["print"].get("gcode_state") == "FINISH": finished_collected[pid] = finish_key(state["print"])
         return {"ok": True}
     finally: p.job_lock.release()
 
@@ -385,11 +410,15 @@ def control(pid: int, action: str):
 @app.post("/api/printers/{pid}/collected")
 def collected(pid: int):
     """Operator confirms the failed print/part is dealt with. Farm-side only: the printer keeps reporting FAILED."""
-    p = get_printer(pid); s = snap(p)
-    if not s["online"]: raise HTTPException(409, "Printer is offline.")
-    if s["print"].get("gcode_state") != "FAILED": raise HTTPException(409, "Nothing to clear: the printer is not in a failed state.")
-    acked.add(pid)
-    return {"ok": True}
+    p = get_printer(pid)
+    if not p.job_lock.acquire(False): raise HTTPException(409, "Printer busy")
+    try:
+        s = snap(p)
+        if not s["online"] or s.get('calibration_hold') or s.get('filament_hold'): raise HTTPException(409, "Printer offline or maintenance pending")
+        if s["print"].get("gcode_state") != "FAILED" or cc.bambu_calibration(s['print']): raise HTTPException(409, "No failed production print to clear")
+        acked.add(pid)
+        return {"ok": True}
+    finally: p.job_lock.release()
 
 
 @app.post("/api/printers/collected-all")
@@ -397,7 +426,9 @@ def collected_all():
     n = 0
     for p in printers.values():
         s = snap(p)
-        if s["online"] and s["print"].get("gcode_state") == "FAILED" and p.id not in acked: acked.add(p.id); n += 1
+        if s["online"] and s["print"].get("gcode_state") == "FAILED" and p.id not in acked:
+            try: collected(p.id); n += 1
+            except HTTPException: pass
     return {"ok": True, "cleared": n}
 
 
@@ -413,7 +444,7 @@ class FilamentIn(BaseModel):
 
 @app.post("/api/printers/{pid}/filament")
 def set_filament(pid: int, b: FilamentIn):
-    p = get_printer(pid); s = p.snapshot()
+    p = get_printer(pid); s = snap(p)
     if not s["online"]: raise HTTPException(409, "Printer is offline.")
     if not startable(pid, s["print"].get("gcode_state")):
         raise HTTPException(409, "Printer must be idle or finished to change filament settings. If it shows Failed, press Collected first.")
@@ -546,6 +577,8 @@ def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, star
 
 def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None) -> str:
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
+    if s.get("filament_hold"): raise HTTPException(409, "Verify filament operation first")
+    if s.get("calibration_hold"): raise HTTPException(409, "Calibration in progress or unverified")
     if s.get("adapter") == "creality":
         from .printers.creality_dispatch import dispatch
         if slot != -1: raise HTTPException(400, "Creality uses automatic filament selection.")
@@ -785,7 +818,7 @@ from .filament_ops import operate as _manual_ams
 
 class ManualAMSTarget(BaseModel):
     printer: int
-    slot: int | None = None
+    slot: int | str | None = None
 
 class ManualAMSIn(BaseModel):
     action: str = Field(pattern='^(load|unload)$')
@@ -803,7 +836,15 @@ def _run_manual_ams(job, targets, action, stagger):
                     row.update(state='waiting', message=f'Starting in {left}s'); time.sleep(1)
             row.update(state='working', message=f'{action.title()} in progress; verifying telemetry…')
             try:
-                msg = _manual_ams(get_printer(target.printer), action, target.slot)
+                p = get_printer(target.printer)
+                if cc.held(p.ip) or cf.held(p.ip): raise HTTPException(409, "Maintenance pending")
+                if p.snapshot().get('adapter') == 'creality':
+                    if not p.job_lock.acquire(False): raise HTTPException(409, 'Printer busy')
+                    try: msg = cf.operate(p, snap(p), action, target.slot)
+                    finally: p.job_lock.release()
+                    row.update(state='pending_verification', message=msg)
+                    continue
+                msg = _manual_ams(p, action, target.slot)
                 row.update(state='completed', message=msg)
             except Exception as e:
                 row.update(state='failed', message=str(e.detail) if isinstance(e, HTTPException) else str(e))
@@ -817,8 +858,12 @@ def manual_ams_many(b: ManualAMSIn):
         raise HTTPException(400, 'Confirm every selected printer is clear and supervised.')
     targets = list({t.printer: t for t in b.targets}.values())
     for t in targets:
-        get_printer(t.printer)
-        if b.action == 'load' and (t.slot is None or not 0 <= t.slot < 16):
+        p = get_printer(t.printer)
+        if p.snapshot().get('adapter') == 'creality':
+            try: cf.target(snap(p), b.action, t.slot)
+            except ValueError as e: raise HTTPException(409, str(e))
+            continue
+        if b.action == 'load' and (type(t.slot) is not int or not 0 <= t.slot < 16):
             raise HTTPException(400, 'Choose a valid AMS slot for every selected printer.')
     jid = uuid.uuid4().hex[:10]
     job = {'rows': {t.printer: {'printer': t.printer, 'state': 'queued', 'message': 'Queued'} for t in targets}, 'done': False}
@@ -826,6 +871,34 @@ def manual_ams_many(b: ManualAMSIn):
     threading.Thread(target=_run_manual_ams, args=(job, targets, b.action, b.stagger), daemon=True).start()
     return {'job': jid}
 
+
+@app.post('/api/printers/{pid}/filament-confirm')
+def filament_confirm(pid: int, b: dict):
+    p=get_printer(pid)
+    if b.get('confirm_complete') is not True: raise HTTPException(400,'Verify physical operation completion first')
+    if not p.job_lock.acquire(False): raise HTTPException(409,'Printer busy')
+    try:
+        s=p.snapshot()
+        if not s.get('online') or s['print'].get('gcode_state') not in ('IDLE','FINISH') or not cf.held(p.ip): raise HTTPException(409,'No idle pending filament operation')
+        cf.release(p.ip)
+        return {'ok':True}
+    finally:p.job_lock.release()
+
+@app.post('/api/collect-selected')
+def collect_selected(b: dict):
+    ids=b.get('printers',[])
+    if b.get('confirm_clear') is not True or not isinstance(ids,list) or not 1<=len(ids)<=50 or any(type(i) is not int for i in ids): raise HTTPException(400,'Select printers and confirm beds clear')
+    done=[]; skipped=[]
+    for pid in dict.fromkeys(ids):
+        try:
+            p=get_printer(pid); s=snap(p)
+            if s.get('calibration_hold') or s.get('filament_hold'): raise HTTPException(409,'Maintenance pending')
+            if s.get('awaiting_collection'): collect_finished(pid,b)
+            elif s.get('online') and s['print'].get('gcode_state')=='FAILED' and not s.get('acked') and not cc.bambu_calibration(s['print']): collected(pid)
+            else: raise HTTPException(409,'No print awaiting collection')
+            done.append(pid)
+        except HTTPException as e: skipped.append({'id':pid,'reason':e.detail})
+    return {'collected':done,'skipped':skipped}
 
 @app.websocket("/ws")
 async def ws(ws: WebSocket):
@@ -838,7 +911,10 @@ async def ws(ws: WebSocket):
 
 
 @app.get("/")
-def index(): return FileResponse(config.FRONTEND_DIR / "index.html")
+def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
+
+@app.get("/api/version")
+def app_version(): return {"version": "0.2.10-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):
@@ -890,6 +966,8 @@ def finish_key(d):
 
 def awaiting_collection(p, s=None):
     s = p.snapshot() if s is None else s; d = s["print"]
+    if cc.held(p.ip) or cf.held(p.ip): return False
+    if s.get("adapter", "bambu_lan") == "bambu_lan" and cc.bambu_calibration(d): return False
     return s["online"] and d.get("gcode_state") == "FINISH" and finished_collected.get(p.id) != finish_key(d)
 
 @app.post("/api/printers/{pid}/collect-finished")
