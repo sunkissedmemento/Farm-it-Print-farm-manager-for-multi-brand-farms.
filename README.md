@@ -159,6 +159,34 @@ Farm-it/
 - [ ] Raspberry Pi deployment, automatic startup, and network setup
 - [ ] Authentication, secure credential storage, and printer certificate validation
 
+## v0.1.2-alpha — Workspace and Operational Improvements
+
+Proposed update (December 11, 2026; local integration and hardware validation pending).
+
+- Rename files in the library without changing their stored filenames, and rename registered printers.
+- Print setup: searchable and sortable scrollable printer table; model/nozzle compatibility filtering; select available printers; preserve selections during filtering.
+- Individual and batch finished-print collection, with operator confirmation of cleared beds. Collection acknowledgment is session-local and resets on backend restart.
+- Sidebar alignment, icons, spacing, and visual refinements.
+
+## Phased development timeline
+
+| Phase | Focus | Status |
+| --- | --- | --- |
+| 1 | Core Bambu LAN integration | Implemented |
+| 2 | AMS automation and batch printing | Implemented for supported workflows |
+| 3 | Workspace UI and operations | In development |
+| 4 | Multi-brand adapter architecture and integrations | Planned / foundation under development |
+| 5 | Persistent production queue, scheduling and reporting | Planned |
+| 6 | Farm-it Continuous Production (FCP) and ESP32 extraction | Deferred / planned |
+| 7 | Raspberry Pi standalone deployment | Planned |
+| 8 | Reliability, security and stable release | Planned |
+
+No fixed release dates. Safety and security are prerequisites throughout development, not deferred until Phase 8.
+
+### Phase 6 — Continuous Production and ESP32 Extraction
+
+Planned: detect completion, verify cooldown and safe positions, request extraction from the assigned ESP32, independently verify a clear plate and extractor home position, record collection, and restart only after all safety checks pass. Repeat until the configured production target is reached. Include authenticated device communication, independent hardware interlocks, emergency stop, timeout and fault handling, persistent cycle tracking, and optional printer-specific G-code post-processing. Stop on uncertainty or failure. Neither physical extraction nor automatic repeat printing is implemented by this patch.
+
 ## Current limitations and security
 
 Farm-it is an early-stage alpha project, not a production-ready farm controller. The verified automatic AMS workflow targets supported single-filament `.gcode.3mf` jobs with conventional four-slot AMS units. Raw `.gcode` does not support guaranteed automatic AMS mapping. The current file importer selects the first matching sliced plate from a 3MF archive. Multi-filament and dual-nozzle workflows, automatic queue scheduling, and broad firmware compatibility are not yet fully validated or available.

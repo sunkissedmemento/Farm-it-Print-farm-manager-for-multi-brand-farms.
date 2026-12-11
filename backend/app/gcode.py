@@ -103,13 +103,15 @@ def slot_present(d, slot):
 def check(meta, pr, slot=-1):
     """Can this printer print this file? slot=-1 picks slots automatically:
     material must match; prefer a slot in the file's colour; AMS slots before the external spool."""
+    if pr.get("adapter", "bambu_lan") != "bambu_lan":
+        return {"errors": ["No file compatibility checker is available for this printer adapter."], "warnings": [], "slots": []}
     if not pr["online"]:
         return {"errors": ["Printer is offline."], "warnings": [], "slots": []}
     errs, warns, slots = [], [], []
     d, pm, fm = pr["print"], pr.get("model_short"), meta.get("model")
     if not fm: errs.append("This file doesn't say which printer it was sliced for, so it can't be checked.")
     elif not pm: errs.append("This printer's model isn't recognised, so the file can't be checked against it.")
-    elif _norm(fm) != pm.lower(): errs.append(f"Sliced for {fm}, but this printer is a Bambu Lab {pm}.")
+    elif _norm(fm) != pm.lower(): errs.append(f"Sliced for {fm}, but this printer is a {pr.get('brand', 'Bambu Lab')} {pm}.")
     try:
         if meta.get("nozzle") and d.get("nozzle_diameter") and abs(float(meta["nozzle"]) - float(d["nozzle_diameter"])) > 0.001:
             errs.append(f"Sliced for a {meta['nozzle']} mm nozzle, but the printer has a {d['nozzle_diameter']} mm nozzle.")

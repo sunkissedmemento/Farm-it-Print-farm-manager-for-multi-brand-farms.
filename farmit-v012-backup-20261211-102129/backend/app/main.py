@@ -1,0 +1,673 @@
+import asyncio, json, re, shutil, sqlite3, threading, time, uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from . import config, gcode
+from .printer import FIL, Printer
+from .printers import ADAPTERS, CATALOG, PrinterAdapter, create_adapter
+
+FILES = config.DATA_DIR / "files"; FILES.mkdir(exist_ok=True)
+db = sqlite3.connect(config.DATA_DIR / "farm.db", check_same_thread=False)
+db.row_factory = sqlite3.Row
+db.executescript("""
+CREATE TABLE IF NOT EXISTS printers(id INTEGER PRIMARY KEY, name TEXT, ip TEXT, serial TEXT UNIQUE, code TEXT);
+CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, name TEXT, size INTEGER, meta TEXT);
+CREATE TABLE IF NOT EXISTS slot_meta(pid INTEGER, slot INTEGER, brand TEXT, PRIMARY KEY(pid, slot));""")
+for _ddl in ("ALTER TABLE files ADD COLUMN folder_id INTEGER", "ALTER TABLE files ADD COLUMN tags TEXT DEFAULT '[]'",
+             "ALTER TABLE printers ADD COLUMN tags TEXT DEFAULT '[]'",
+             "ALTER TABLE printers ADD COLUMN adapter TEXT NOT NULL DEFAULT 'bambu_lan'"):
+    try: db.execute(_ddl)
+    except sqlite3.OperationalError: pass  # column already exists
+db.execute("CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE)")
+db.commit()
+printers: dict[int, PrinterAdapter] = {}
+sockets: set[WebSocket] = set()
+brands: dict[int, dict[int, str]] = {}
+layer_cache: dict[int, dict] = {}
+for r in db.execute("SELECT * FROM slot_meta"):
+    brands.setdefault(r["pid"], {})[r["slot"]] = r["brand"]
+ptags: dict[int, list] = {r["id"]: json.loads(r["tags"] or "[]") for r in db.execute("SELECT id, tags FROM printers")}
+SAFE_STATES = ("IDLE", "FINISH")
+
+
+def clean_tags(raw) -> list:
+    """Trim, drop empties and case-insensitive duplicates. Max 10 tags of 24 characters."""
+    out, seen = [], set()
+    for t in raw or []:
+        t = re.sub(r"\s+", " ", str(t)).strip()[:24]
+        if t and t.lower() not in seen: seen.add(t.lower()); out.append(t)
+    return out[:10]
+acked: set[int] = set()  # printers whose FAILED state an operator has cleared (in memory; resets on restart)
+
+
+def startable(pid: int, state) -> bool:
+    """IDLE/FINISH, or FAILED once the operator has pressed Collected."""
+    return state in SAFE_STATES or (state == "FAILED" and pid in acked)
+
+
+def snap(p):
+    s = p.snapshot(); s["brands"] = brands.get(p.id, {})
+    if s["online"] and s["print"].get("gcode_state") != "FAILED": acked.discard(p.id)  # new job/state: ack no longer applies
+    s["acked"] = p.id in acked; s["tags"] = ptags.get(p.id, [])
+    return s
+
+
+def snapshots(): return [snap(p) for p in printers.values()]
+
+
+async def broadcaster():
+    while True:
+        await asyncio.sleep(1)
+        for ws in list(sockets):
+            try: await ws.send_json(snapshots())
+            except Exception: sockets.discard(ws)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    for row in db.execute("SELECT * FROM printers"):
+        p = create_adapter(row); printers[p.id] = p; p.start()
+    task = asyncio.create_task(broadcaster())
+    yield
+    task.cancel()
+    for p in printers.values(): p.stop()
+
+app = FastAPI(title="Farm-it", lifespan=lifespan)
+
+
+def get_printer(pid):
+    p = printers.get(pid)
+    if not p: raise HTTPException(404, "Printer not found")
+    return p
+
+
+def get_file(fid):
+    r = db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
+    if not r: raise HTTPException(404, "File not found")
+    return r
+
+
+def fpath(r): return FILES / f"{r['id']}-{r['name']}"
+
+
+def file_out(r):
+    return {"id": r["id"], "name": r["name"], "size": r["size"], "meta": json.loads(r["meta"]),
+            "folder_id": r["folder_id"], "tags": json.loads(r["tags"] or "[]")}
+
+
+# ---------- printers ----------
+class NewPrinter(BaseModel):
+    adapter: str = "bambu_lan"
+    name: str = Field(min_length=1, max_length=40)
+    ip: str = Field(pattern=r"^\d{1,3}(\.\d{1,3}){3}$")
+    serial: str = Field(min_length=6, max_length=40)
+    code: str = Field(min_length=4, max_length=64)
+
+
+@app.get("/api/printer-adapters")
+def list_adapters():
+    return list(CATALOG)
+
+
+@app.get("/api/printers")
+def list_printers(): return snapshots()
+
+
+@app.post("/api/printers", status_code=201)
+def add_printer(b: NewPrinter):
+    if b.adapter != "bambu_lan" or b.adapter not in ADAPTERS:
+        raise HTTPException(400, "This printer adapter is not available yet.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", b.serial):
+        raise HTTPException(400, "Serial can only contain letters, numbers, - and _")
+    try:
+        cur = db.execute("INSERT INTO printers(name,ip,serial,code,adapter) VALUES(?,?,?,?,?)",
+                         (b.name.strip(), b.ip, b.serial.strip(), b.code.strip(), b.adapter))
+        db.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "A printer with this serial is already added")
+    p = create_adapter(db.execute("SELECT * FROM printers WHERE id=?", (cur.lastrowid,)).fetchone())
+    printers[p.id] = p; p.start()
+    return snap(p)
+
+
+@app.delete("/api/printers/{pid}")
+def remove_printer(pid: int):
+    p = printers.pop(pid, None)
+    if not p: raise HTTPException(404, "Printer not found")
+    p.stop()
+    for q in ("DELETE FROM printers WHERE id=?", "DELETE FROM slot_meta WHERE pid=?"): db.execute(q, (pid,))
+    db.commit(); brands.pop(pid, None); ptags.pop(pid, None)
+    return {"ok": True}
+
+
+class TagsIn(BaseModel):
+    tags: list[str] = Field(max_length=30)
+
+
+@app.put("/api/printers/{pid}/tags")
+def set_printer_tags(pid: int, b: TagsIn):
+    get_printer(pid); tags = clean_tags(b.tags)
+    db.execute("UPDATE printers SET tags=? WHERE id=?", (json.dumps(tags), pid)); db.commit(); ptags[pid] = tags
+    return {"tags": tags}
+
+
+class CalibIn(BaseModel):
+    bed_leveling: bool = True
+    vibration: bool = True
+    motor_noise: bool = True
+    confirm_clear: bool = False
+
+
+def _calib_one(pid: int, option: int):
+    p = get_printer(pid); s = snap(p)
+    if not s["online"]: raise HTTPException(409, "Printer is offline.")
+    if not startable(pid, s["print"].get("gcode_state")):
+        raise HTTPException(409, "Printer must be idle or finished to calibrate. If it shows Failed, press Collected first.")
+    if not p.job_lock.acquire(blocking=False): raise HTTPException(409, "The printer is busy with another request.")
+    try:
+        if not p.publish({"print": {"sequence_id": "50", "command": "calibration", "option": option}}):
+            raise HTTPException(502, "Command could not be sent.")
+    finally:
+        p.job_lock.release()
+
+
+def _option(b) -> int:
+    option = (2 if b.bed_leveling else 0) | (4 if b.vibration else 0) | (8 if b.motor_noise else 0)
+    if not option: raise HTTPException(400, "Choose at least one calibration.")
+    return option
+
+
+@app.post("/api/printers/{pid}/calibrate")
+def calibrate(pid: int, b: CalibIn):
+    """Bambu calibration routine: option bitmask 2=bed leveling, 4=vibration compensation, 8=motor noise."""
+    if not b.confirm_clear: raise HTTPException(400, "Confirm you are at the printer and the bed is clear.")
+    option = _option(b); _calib_one(pid, option)
+    return {"ok": True, "option": option}
+
+
+class CalibManyIn(CalibIn):
+    printers: list[int] = Field(min_length=1, max_length=50)
+    stagger: int = Field(10, ge=0, le=600)  # seconds between printers
+
+
+def _run_calib_job(job: dict, ids: list, option: int, stagger: int):
+    rows = job["rows"]
+    try:
+        for i, pid in enumerate(ids):
+            if i and stagger:
+                for left in range(stagger, 0, -1):
+                    rows[pid].update(state="waiting", message=f"Starting in {left}s"); time.sleep(1)
+            try:
+                _calib_one(pid, option); rows[pid].update(state="started", message="Calibration command sent")
+            except HTTPException as e:
+                rows[pid].update(state="failed", message=str(e.detail))
+            except Exception as e:
+                rows[pid].update(state="failed", message=str(e))
+    finally:
+        job["done"] = True
+
+
+@app.post("/api/calibrate-many")
+def calibrate_many(b: CalibManyIn):
+    """Calibrate several printers, one after another with a delay (spreads out the power draw)."""
+    if not b.confirm_clear: raise HTTPException(400, "Confirm you are at the printers and every bed is clear.")
+    option = _option(b); ids = list(dict.fromkeys(b.printers))
+    for i in ids: get_printer(i)
+    jid = uuid.uuid4().hex[:10]
+    jobs[jid] = {"rows": {i: {"printer": i, "state": "queued", "message": "Queued"} for i in ids}, "done": False}
+    for old in list(jobs)[:-20]: jobs.pop(old, None)
+    threading.Thread(target=_run_calib_job, args=(jobs[jid], ids, option, b.stagger), daemon=True).start()
+    return {"job": jid}
+
+
+@app.get("/api/printers/{pid}/raw")
+def raw_report(pid: int):
+    """Unfiltered merged printer report. Local diagnostics only."""
+    p = get_printer(pid)
+    with p.lock: return dict(p.raw)
+
+
+@app.post("/api/printers/{pid}/control/{action}")
+def control(pid: int, action: str):
+    if action not in ("pause", "resume", "stop"): raise HTTPException(400, "Unknown action")
+    if not get_printer(pid).publish({"print": {"sequence_id": "30", "command": action, "param": ""}}):
+        raise HTTPException(502, "Command could not be sent.")
+    return {"ok": True}
+
+
+@app.post("/api/printers/{pid}/collected")
+def collected(pid: int):
+    """Operator confirms the failed print/part is dealt with. Farm-side only: the printer keeps reporting FAILED."""
+    p = get_printer(pid); s = snap(p)
+    if not s["online"]: raise HTTPException(409, "Printer is offline.")
+    if s["print"].get("gcode_state") != "FAILED": raise HTTPException(409, "Nothing to clear: the printer is not in a failed state.")
+    acked.add(pid)
+    return {"ok": True}
+
+
+@app.post("/api/printers/collected-all")
+def collected_all():
+    n = 0
+    for p in printers.values():
+        s = snap(p)
+        if s["online"] and s["print"].get("gcode_state") == "FAILED" and p.id not in acked: acked.add(p.id); n += 1
+    return {"ok": True, "cleared": n}
+
+
+class FilamentIn(BaseModel):
+    slot: int
+    brand: str = Field("", max_length=40)
+    material: str
+    color: str = Field(pattern=r"^#?[0-9A-Fa-f]{6}$")
+    preset: str | None = Field(None, pattern=r"^GF[A-Z]\d{2}$")
+    nozzle_min: int | None = Field(None, ge=150, le=320)
+    nozzle_max: int | None = Field(None, ge=150, le=320)
+
+
+@app.post("/api/printers/{pid}/filament")
+def set_filament(pid: int, b: FilamentIn):
+    p = get_printer(pid); s = p.snapshot()
+    if not s["online"]: raise HTTPException(409, "Printer is offline.")
+    if not startable(pid, s["print"].get("gcode_state")):
+        raise HTTPException(409, "Printer must be idle or finished to change filament settings. If it shows Failed, press Collected first.")
+    if b.material not in FIL or not (b.slot == 254 or 0 <= b.slot < 16):
+        raise HTTPException(400, "Unknown material or slot")
+    if not p.set_filament(b.slot, b.material, b.color, b.preset, b.nozzle_min, b.nozzle_max): raise HTTPException(502, "Command could not be sent.")
+    brand = b.brand.strip()
+    db.execute("INSERT OR REPLACE INTO slot_meta(pid,slot,brand) VALUES(?,?,?)", (pid, b.slot, brand)); db.commit()
+    brands.setdefault(pid, {})[b.slot] = brand
+    return {"ok": True}
+
+
+# ---------- file library ----------
+@app.get("/api/files")
+def list_files(): return [file_out(r) for r in db.execute("SELECT * FROM files ORDER BY id DESC")]
+
+
+@app.post("/api/files", status_code=201)
+def add_file(file: UploadFile = File(...), folder_id: int | None = Form(None), tags: str = Form("")):
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", file.filename or "file")[:80]
+    if not name.lower().endswith((".3mf", ".gcode")):
+        raise HTTPException(400, "Upload a .gcode.3mf or .gcode file.")
+    if folder_id is not None and not db.execute("SELECT 1 FROM folders WHERE id=?", (folder_id,)).fetchone():
+        raise HTTPException(404, "Folder not found")
+    fid = db.execute("INSERT INTO files(name,size,meta,folder_id,tags) VALUES(?,0,'{}',?,?)",
+                     (name, folder_id, json.dumps(clean_tags(tags.split(","))))).lastrowid
+    path = FILES / f"{fid}-{name}"
+    with open(path, "wb") as f: shutil.copyfileobj(file.file, f)
+    try:
+        meta = gcode.read_meta(path, FILES / f"{fid}.png")
+    except Exception as e:
+        path.unlink(missing_ok=True); db.execute("DELETE FROM files WHERE id=?", (fid,)); db.commit()
+        raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Could not read this file.")
+    db.execute("UPDATE files SET size=?, meta=? WHERE id=?", (path.stat().st_size, json.dumps(meta), fid)); db.commit()
+    return file_out(get_file(fid))
+
+
+class FileEdit(BaseModel):
+    folder_id: int | None = None
+    tags: list[str] | None = Field(None, max_length=30)
+
+
+@app.patch("/api/files/{fid}")
+def edit_file(fid: int, b: FileEdit):
+    get_file(fid)
+    if "folder_id" in b.model_fields_set:
+        if b.folder_id is not None and not db.execute("SELECT 1 FROM folders WHERE id=?", (b.folder_id,)).fetchone():
+            raise HTTPException(404, "Folder not found")
+        db.execute("UPDATE files SET folder_id=? WHERE id=?", (b.folder_id, fid))
+    if b.tags is not None:
+        db.execute("UPDATE files SET tags=? WHERE id=?", (json.dumps(clean_tags(b.tags)), fid))
+    db.commit()
+    return file_out(get_file(fid))
+
+
+class FolderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+@app.get("/api/folders")
+def list_folders():
+    return [{"id": r["id"], "name": r["name"]} for r in db.execute("SELECT * FROM folders ORDER BY name COLLATE NOCASE")]
+
+
+@app.post("/api/folders", status_code=201)
+def add_folder(b: FolderIn):
+    try:
+        fid = db.execute("INSERT INTO folders(name) VALUES(?)", (b.name.strip(),)).lastrowid; db.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "A folder with this name already exists.")
+    return {"id": fid, "name": b.name.strip()}
+
+
+@app.patch("/api/folders/{fid}")
+def rename_folder(fid: int, b: FolderIn):
+    try:
+        if not db.execute("UPDATE folders SET name=? WHERE id=?", (b.name.strip(), fid)).rowcount: raise HTTPException(404, "Folder not found")
+        db.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "A folder with this name already exists.")
+    return {"id": fid, "name": b.name.strip()}
+
+
+@app.delete("/api/folders/{fid}")
+def delete_folder(fid: int):
+    """Files in the folder are kept and move to Unfiled."""
+    db.execute("UPDATE files SET folder_id=NULL WHERE folder_id=?", (fid,))
+    if not db.execute("DELETE FROM folders WHERE id=?", (fid,)).rowcount: raise HTTPException(404, "Folder not found")
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/files/{fid}")
+def delete_file(fid: int):
+    r = get_file(fid)
+    fpath(r).unlink(missing_ok=True); (FILES / f"{fid}.png").unlink(missing_ok=True)
+    db.execute("DELETE FROM files WHERE id=?", (fid,)); db.commit(); layer_cache.pop(fid, None)
+    return {"ok": True}
+
+
+@app.get("/api/files/{fid}/thumb")
+def thumb(fid: int):
+    p = FILES / f"{fid}.png"
+    if not p.exists(): raise HTTPException(404, "No thumbnail")
+    return FileResponse(p)
+
+
+@app.get("/api/files/{fid}/layers")
+def file_layers(fid: int):
+    r = get_file(fid)
+    if fid not in layer_cache:
+        layer_cache[fid] = gcode.layers(fpath(r), json.loads(r["meta"])["plate"])
+    return layer_cache[fid]
+
+
+@app.get("/api/files/{fid}/check")
+def file_check(fid: int, printer: int, slot: int):
+    return gcode.check(json.loads(get_file(fid)["meta"]), snap(get_printer(printer)), slot)
+
+
+def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True, on_progress=None) -> str:
+    p = get_printer(pid)
+    if not p.job_lock.acquire(blocking=False):
+        raise HTTPException(409, "This printer is already handling a Farm-it upload or print-start request.")
+    try:
+        return _start_locked(pid, f, slot, bed_leveling, upload, start, on_progress)
+    finally:
+        p.job_lock.release()
+
+
+def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None) -> str:
+    p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
+    if not s["online"]: raise HTTPException(409, "Printer is offline.")
+    if not startable(pid, s["print"].get("gcode_state")):
+        raise HTTPException(409, "Printer must be idle or finished to start a print. If it shows Failed, press Collected first.")
+    res = gcode.check(meta, s, slot)
+    if res["errors"]: raise HTTPException(409, " ".join(res["errors"]))
+    # Slots the check resolved, one per filament in the file (Auto picks them, a manual choice is kept).
+    slots = res["slots"]
+    if not slots: raise HTTPException(409, "No suitable filament slot was found.")
+    name = f["name"]; base = re.sub(r"(\.gcode)?\.(3mf|gcode)$", "", name, flags=re.I)
+    if meta["kind"] == "3mf":
+        use_ams = any(s != 254 for s in slots)
+        mapping = []  # external spool / no AMS: nothing to map, so send no AMS mapping at all
+        if use_ams:  # ams_mapping is indexed by the file's filament id - 1; -1 = filament not used
+            fids = [int(x.get("id") or i + 1) for i, x in enumerate(meta["filaments"])]
+            mapping = [-1] * max(fids)
+            for fid_, sl in zip(fids, slots): mapping[fid_ - 1] = sl
+        cmd = {"command": "project_file", "param": meta["plate"], "project_id": "0", "profile_id": "0",
+               "task_id": "0", "subtask_id": "0", "subtask_name": base, "url": f"file:///sdcard/{name}",
+               "timelapse": False, "bed_leveling": bed_leveling, "flow_cali": False, "vibration_cali": True,
+               "layer_inspect": False, "bed_type": "auto", "use_ams": use_ams, "ams_mapping": mapping}
+        # For conventional four-slot units, include the newer mapping as well.
+        if use_ams and all(0 <= s < 16 for s in slots):
+            cmd["ams_mapping2"] = [
+                {"ams_id": s // 4, "slot_id": s % 4} if s >= 0
+                else {"ams_id": 255, "slot_id": 255} for s in mapping
+            ]
+    else:
+        if start and any(s != 254 for s in slots):
+            raise HTTPException(409, "Raw G-code cannot guarantee the selected AMS mapping. Export a sliced .gcode.3mf for automatic AMS printing.")
+        cmd = {"command": "gcode_file", "param": f"/sdcard/{name}"}
+    if upload:
+        try:
+            with open(fpath(f), "rb") as fh: p.upload(fh, name, on_progress)
+        except Exception as e:
+            raise HTTPException(502, f"Upload to printer failed: {e}")
+    if start:
+        s = snap(p)
+        if not s["online"] or not startable(pid, s["print"].get("gcode_state")):
+            raise HTTPException(409, "Printer is no longer ready to start this print.")
+        # Only preload single-filament jobs using a conventional AMS tray.
+        # Upload-only operations must not move or heat the printer.
+        if meta["kind"] == "3mf" and len(slots) == 1 and slots[0] != 254:
+            try:
+                p.ensure_ams_loaded(slots[0], allow_failed=(pid in acked))
+            except (RuntimeError, ValueError) as e:
+                raise HTTPException(409, f"Print not started: {e}") from e
+        cmd["sequence_id"] = "20"
+        print(f"[start] {p.name}: {json.dumps(cmd)}", flush=True)  # exact command, for diagnosing printer errors
+        if not p.publish({"print": cmd}): raise HTTPException(502, "The start command could not be sent.")
+    return name
+
+
+@app.post("/api/printers/{pid}/print")
+def send_print(pid: int, file_id: int = Form(...), slot: int = Form(...),
+               bed_leveling: bool = Form(True), confirm_clear: bool = Form(False)):
+    if not confirm_clear: raise HTTPException(400, "Confirm the bed is clear before printing.")
+    return {"ok": True, "file": _start(pid, get_file(file_id), slot, bed_leveling)}
+
+
+@app.get("/api/files/{fid}/qualify")
+def qualify(fid: int):
+    """For every printer: can it print this file right now, and from which slot?"""
+    meta = json.loads(get_file(fid)["meta"]); out = []
+    for p in printers.values():
+        s = snap(p); d = s["print"]
+        row = {"id": p.id, "name": p.name, "model": s["model"], "qualified": False, "slot": None, "reasons": []}
+        if not s["online"]: row["reasons"] = ["Offline."]
+        elif not startable(p.id, d.get("gcode_state")):
+            st = d.get("gcode_state", "unknown")
+            row["reasons"] = ["Failed. Press Collected on the printer card first." if st == "FAILED"
+                              else f"Busy ({st}). Must be idle or finished."]
+        else:
+            best = None
+            for sl in gcode.loaded_slots(d):
+                errs = gcode.check(meta, s, sl)["errors"]
+                if not errs: row.update(qualified=True, slot=sl); break
+                if best is None or len(errs) < len(best): best = errs
+            if not row["qualified"]: row["reasons"] = best or ["No filament is set in any slot."]
+        out.append(row)
+    return out
+
+
+class Target(BaseModel):
+    printer: int
+    slot: int
+
+
+class ManyIn(BaseModel):
+    targets: list[Target] = Field(max_length=50)
+    bed_leveling: bool = True
+    confirm_clear: bool = False
+    mode: str = Field("print", pattern="^(send|print|start)$")  # send=upload only, start=file already uploaded
+    stagger: int = Field(10, ge=0, le=600)  # seconds between printer starts
+    wait_heat: bool = False  # wait for the previous printer to finish heating first
+
+
+jobs: dict[str, dict] = {}
+
+
+def _name(pid: int) -> str:
+    p = printers.get(pid); return p.name if p else f"Printer {pid}"
+
+
+def _hms_codes(pid: int) -> str:
+    """Active Bambu HMS alerts as 0700-2000-0002-0001 style codes."""
+    p = printers.get(pid)
+    out = []
+    for h in (p.snapshot()["print"].get("hms") or []) if p else []:
+        a, c = h.get("attr", 0), h.get("code", 0)
+        if a and c: out.append("-".join(f"{n:04X}" for n in (a >> 16, a & 0xFFFF, c >> 16, c & 0xFFFF)))
+    return ", ".join(out)
+
+
+def _started(pid: int, timeout: int = 40) -> bool:
+    """Wait for the printer itself to report that it is preparing or printing."""
+    end = time.time() + timeout
+    while time.time() < end:
+        p = printers.get(pid)
+        if p and p.snapshot()["print"].get("gcode_state") in ("PREPARE", "RUNNING"): return True
+        time.sleep(1)
+    return False
+
+
+def _heat_done(pid: int, started_at: float) -> bool:
+    """True once a printer has reached its print temperatures (or the print ended/failed)."""
+    p = printers.get(pid)
+    if not p: return True
+    d = p.snapshot()["print"]; st = d.get("gcode_state")
+    if st == "FAILED" or (st in ("IDLE", "FINISH") and time.time() - started_at > 60): return True
+    def reached(cur, tgt, tol): return (tgt or 0) > 0 and (cur or 0) >= tgt - tol
+    return st == "RUNNING" and reached(d.get("bed_temper"), d.get("bed_target_temper"), 3) \
+        and reached(d.get("nozzle_temper"), d.get("nozzle_target_temper"), 5)
+
+
+def _run_job(job: dict, f, b: ManyIn):
+    rows = job["rows"]
+    def setrow(pid, state, msg="", progress=None): rows[pid].update(state=state, message=msg, progress=progress)
+    def fail(pid, e): setrow(pid, "failed", str(e.detail) if isinstance(e, HTTPException) else str(e))
+    try:
+        targets = list({t.printer: t for t in b.targets}.values())
+        def upload(t):
+            setrow(t.printer, "uploading", "Uploading…", 0)
+            def prog(sent, total): setrow(t.printer, "uploading", "Uploading…", min(99, int(sent * 100 / total)))
+            try:
+                _start(t.printer, f, t.slot, b.bed_leveling, upload=True, start=False, on_progress=prog)
+                setrow(t.printer, "uploaded", "File is on the printer", 100); return t
+            except Exception as e:
+                fail(t.printer, e)
+        if b.mode == "start": ready = targets
+        else:
+            with ThreadPoolExecutor(max_workers=4) as ex: ready = [t for t in ex.map(upload, targets) if t]
+        if b.mode == "send": return
+        prev, prev_at, stop = None, 0.0, None
+        for t in ready:
+            if stop:
+                setrow(t.printer, "failed", stop); continue
+            if prev is not None:
+                if b.wait_heat:
+                    setrow(t.printer, "waiting", f"Waiting for {_name(prev)} to finish heating")
+                    end, off_since = time.time() + 900, None
+                    while not _heat_done(prev, prev_at):
+                        p_ = printers.get(prev)
+                        if p_ and not p_.snapshot()["online"]:
+                            off_since = off_since or time.time()
+                            if time.time() - off_since > 20:
+                                stop = f"Stopped: {_name(prev)} went offline while heating. Check the printer and the breaker."; break
+                        else: off_since = None
+                        if time.time() > end:
+                            stop = f"Stopped: {_name(prev)} had not finished heating after 15 minutes."; break
+                        time.sleep(3)
+                    if stop: setrow(t.printer, "failed", stop); continue
+                if b.stagger:
+                    for left in range(b.stagger, 0, -1):
+                        setrow(t.printer, "waiting", f"Starting in {left}s", int((b.stagger - left) * 100 / b.stagger)); time.sleep(1)
+            try:
+                _start(t.printer, f, t.slot, b.bed_leveling, upload=False, start=True)
+                setrow(t.printer, "starting", "Command sent, waiting for the printer to begin…")
+                if _started(t.printer):
+                    setrow(t.printer, "started", "Print started", 100); prev, prev_at = t.printer, time.time()
+                else:
+                    codes = _hms_codes(t.printer)
+                    setrow(t.printer, "failed", "Command sent, but the printer did not start printing. Check its screen."
+                           + (f" The printer reports: {codes}." if codes else ""))
+            except Exception as e:
+                fail(t.printer, e)
+    finally:
+        job["done"] = True
+
+
+@app.post("/api/files/{fid}/print-many")
+def print_many(fid: int, b: ManyIn):
+    f = get_file(fid)
+    if b.mode != "send" and not b.confirm_clear: raise HTTPException(400, "Confirm the beds are clear before printing.")
+    for t in b.targets: get_printer(t.printer)
+    jid = uuid.uuid4().hex[:10]
+    rows = {t.printer: {"printer": t.printer, "state": "queued", "message": "Queued"} for t in b.targets}
+    jobs[jid] = {"rows": rows, "done": False}
+    for old in list(jobs)[:-20]: jobs.pop(old, None)
+    threading.Thread(target=_run_job, args=(jobs[jid], f, b), daemon=True).start()
+    return {"job": jid}
+
+
+@app.get("/api/jobs/{jid}")
+def job_status(jid: str):
+    j = jobs.get(jid)
+    if not j: raise HTTPException(404, "Job not found")
+    return {"rows": list(j["rows"].values()), "done": j["done"]}
+
+
+# ---------- manual AMS operations ----------
+from .filament_ops import operate as _manual_ams
+
+class ManualAMSTarget(BaseModel):
+    printer: int
+    slot: int | None = None
+
+class ManualAMSIn(BaseModel):
+    action: str = Field(pattern='^(load|unload)$')
+    targets: list[ManualAMSTarget] = Field(min_length=1, max_length=50)
+    confirm_clear: bool = False
+    stagger: int = Field(10, ge=0, le=600)
+
+
+def _run_manual_ams(job, targets, action, stagger):
+    try:
+        for i, target in enumerate(targets):
+            row = job['rows'][target.printer]
+            if i:
+                for left in range(stagger, 0, -1):
+                    row.update(state='waiting', message=f'Starting in {left}s'); time.sleep(1)
+            row.update(state='working', message=f'{action.title()} in progress; verifying telemetry…')
+            try:
+                msg = _manual_ams(get_printer(target.printer), action, target.slot)
+                row.update(state='completed', message=msg)
+            except Exception as e:
+                row.update(state='failed', message=str(e.detail) if isinstance(e, HTTPException) else str(e))
+    finally:
+        job['done'] = True
+
+
+@app.post('/api/filament-many')
+def manual_ams_many(b: ManualAMSIn):
+    if not b.confirm_clear:
+        raise HTTPException(400, 'Confirm every selected printer is clear and supervised.')
+    targets = list({t.printer: t for t in b.targets}.values())
+    for t in targets:
+        get_printer(t.printer)
+        if b.action == 'load' and (t.slot is None or not 0 <= t.slot < 16):
+            raise HTTPException(400, 'Choose a valid AMS slot for every selected printer.')
+    jid = uuid.uuid4().hex[:10]
+    job = {'rows': {t.printer: {'printer': t.printer, 'state': 'queued', 'message': 'Queued'} for t in targets}, 'done': False}
+    jobs[jid] = job
+    threading.Thread(target=_run_manual_ams, args=(job, targets, b.action, b.stagger), daemon=True).start()
+    return {'job': jid}
+
+
+@app.websocket("/ws")
+async def ws(ws: WebSocket):
+    await ws.accept(); sockets.add(ws)
+    try:
+        await ws.send_json(snapshots())
+        while True: await ws.receive_text()
+    except WebSocketDisconnect:
+        sockets.discard(ws)
+
+
+@app.get("/")
+def index(): return FileResponse(config.FRONTEND_DIR / "index.html")
+app.mount("/static", StaticFiles(directory=config.FRONTEND_DIR), name="static")
