@@ -239,7 +239,7 @@ function cls(p){if(!p.online)return 'off';const s=p.print.gcode_state;
  if(s==='FAILED'&&p.acked)return 'idle';
  if(s==='CALIBRATING'||s==='FAILED'||s==='PAUSE'||p.print.print_error>0||(p.print.hms||[]).length)return 'attention';return 'idle';}
 const modelLabel=p=>p.model?p.model+(p.combo===true?' Combo':p.combo===false?' Non Combo':''):(p.brand?p.brand+' · Unknown model':'Unknown model');
-function fil(p){const d=p.print;if(!p.online||p.capabilities?.filament_settings===false)return '';
+function fil(p){const d=p.print;if(p.adapter==='snapmaker_u1')return u1Fil(p);if(!p.online||p.capabilities?.filament_settings===false)return '';
  const units=d.ams?.ams||[];const printing=['RUNNING','PAUSE','PREPARE'].includes(d.gcode_state);
  let now=parseInt(d.ams?.tray_now);if(!(now===254||(now>=0&&now<16)))now=NaN;  // 254 = external spool, 255/missing = nothing loaded
  const act=printing?(Number.isNaN(now)?(units.length?NaN:254):now):NaN;  // a printer without an AMS can only print from the external spool
@@ -250,6 +250,15 @@ function fil(p){const d=p.print;if(!p.online||p.capabilities?.filament_settings=
  let h='';units.forEach(u=>{const ui=parseInt(u.id)||0,trays=u.tray||[];
   for(let i=0;i<4;i++){const r=trays.find(x=>parseInt(x.id)===i);h+=cell(units.length>1?String.fromCharCode(65+ui)+(i+1):String(i+1),r,now===ui*4+i,ui*4+i);}});
  h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil${Number.isNaN(act)?'':' busy'}">${h}</div>`;}
+function u1Fil(p){
+ if(!p.online)return '';
+ const tools=p.print.u1_toolheads||[];
+ return '<div class="sub">Toolheads · monitoring only</div><div class="fil">'+tools.map(h=>{
+ const rgb=/^#[0-9a-f]{6}$/i.test(h.color||'')?h.color:'transparent';
+ const temp=h.temperature==null?'—':t(h.temperature), target=h.target==null?'':` / ${t(h.target)}`;
+ return `<div class="slot${h.active?' use':''}" title="${esc([h.vendor,h.source,h.present===true?'Filament detected':h.present===false?'No filament':'Presence unknown'].filter(Boolean).join(' · '))}"><i style="--c:${rgb}"></i><span>${esc(h.label)}${h.active?' · Active':''}</span><b>${esc(h.material||'Unknown')}</b><small>${esc(temp+target)} · ${h.nozzle==null?'Nozzle ?':esc(h.nozzle+' mm')}</small><small>${h.present===true?'Loaded':h.present===false?'Empty':'Presence unknown'}</small></div>`;
+ }).join('')+'</div>';
+}
 const slotPresent=(d,slot)=>{const a=d.ams||{};
  if(slot===254)return (a.ams||[]).length||!Number.isInteger(d.hw_switch_state)?null:(d.hw_switch_state&1)===1;
  const n=parseInt(a.tray_exist_bits,16);return isNaN(n)?null:Math.floor(n/2**slot)%2===1;};
@@ -348,12 +357,14 @@ $('chips').onclick=e=>{const b=e.target.closest('[data-f]');if(b){filter=b.datas
 
 /* printers */
 function p4Sync(){
- const kind=$('printerAdapter').value, c=kind==='creality', m=kind==='moonraker', other=c||m, f=$('form').elements;
+ const kind=$('printerAdapter').value, c=kind==='creality', u=kind==='snapmaker_u1', m=kind==='moonraker'||u, other=c||m, f=$('form').elements;
  $('p4fields').hidden=!other; $('p4serial').hidden=other;
  f.serial.required=!other; f.serial.disabled=other;
  f.code.required=!other; f.code.disabled=c; f.code.closest('label').hidden=c;
- f.vendor.required=other; f.vendor.disabled=!other; f.vendor.readOnly=c;
+ f.vendor.required=other; f.vendor.disabled=!other; f.vendor.readOnly=c||u;
  if(c)f.vendor.value='Creality';
+ if(u){f.vendor.value='Snapmaker';f.configured_model.value='U1';if(!f.name.value.trim())f.name.value='Snapmaker U1';}
+ f.configured_model.readOnly=u;
  f.configured_model.required=other; f.configured_model.disabled=!other;
  f.configured_model.setAttribute('list',c?'creality-models':'');
  f.configured_model.placeholder=c?'Select or enter Creality model':'Actual printer model';
@@ -361,7 +372,7 @@ function p4Sync(){
  if(c)f.api_port.value='9999'; else if(m&&f.api_port.value==='9999')f.api_port.value='7125';
  $('p4code').textContent=m?'Moonraker API key (if required)':'LAN access code';
  $('p4hint').textContent=other?'Use a trusted isolated LAN; communication is unencrypted.':'Shown on the printer next to the Wi-Fi details';
- $('adapterNote').textContent=other?'Experimental monitoring only; no print or motion controls.':'Bambu models are identified from serial prefixes.';
+ $('adapterNote').textContent=u?'Snapmaker U1: enter IP, optional API key. Monitoring only.':other?'Experimental monitoring only; no print or motion controls.':'Bambu models are identified from serial prefixes.';
 }
 $('printerAdapter').addEventListener('change',p4Sync);
 async function openAdd(){
@@ -622,7 +633,7 @@ amDialog.innerHTML=`<form id="amform"><h2 id="amtitle">Filament management</h2>
 <div id="amresult" aria-live="polite"></div><div class="btns"><button type="button" class="btn" id="amclose">Close</button><button class="btn primary" id="amgo" type="submit">Start</button></div></form>`;
 document.body.append(amDialog);
 let amId=null, amRunning=false;
-const amEligible=p=>!p.filament_hold&&!p.calibration_hold&&(p.adapter==='creality'?p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&!!p.creality_feed_slots?.length:p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&['P1S','P1P'].includes(p.model_short)&&(p.print.ams?.ams||[]).length>0);
+const amEligible=p=>p.adapter!=='snapmaker_u1'&&!p.filament_hold&&!p.calibration_hold&&(p.adapter==='creality'?p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&!!p.creality_feed_slots?.length:p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&['P1S','P1P'].includes(p.model_short)&&(p.print.ams?.ams||[]).length>0);
 const amSlots=p=>p.adapter==='creality'?(p.creality_feed_slots||[]).map(x=>({slot:x.key,label:x.label,type:x.material})):slotsOf(p).filter(s=>s.slot>=0&&s.slot<16&&slotPresent(p.print,s.slot)===true);
 function amDraw(){
  const load=$('amaction').value==='load',tag=$('amtag').value;
@@ -674,7 +685,9 @@ for (const [section,grid,key] of [['v-printers','grid','printers'],['v-files','f
 
 render();loadFiles();connect();
 </script>
-<script src="/static/farmit-ui.js"></script>
+<link rel="stylesheet" href="/static/farmit-environment.css?v=02115">
+<script src="/static/farmit-environment.js?v=02115"></script>
+<script src="/static/farmit-ui.js?v=02115"></script>
 <script src="/static/farmit-rename.js"></script>
 <script src="/static/farmit-operations.js"></script>
 <script src="/static/farmit-creality.js?v=023"></script>
@@ -682,4 +695,12 @@ render();loadFiles();connect();
 <script src="/static/farmit-parity-test.js?v=023"></script>
 <script src="/static/farmit-unified-print.js?v=027"></script>
 <script src="/static/farmit-group-collect.js?v=0210"></script>
+<!-- FARMIT LIST POLISH START -->
+<link rel="stylesheet" href="/static/farmit-list-polish.css?v=02112">
+<script src="/static/farmit-list-polish.js?v=02112"></script>
+<!-- FARMIT LIST POLISH END -->
+<!-- FARMIT 3D VIEWER START -->
+<link rel="stylesheet" href="/static/farmit-preview3d.css?v=02113">
+<script src="/static/farmit-preview3d.js?v=02113"></script>
+<!-- FARMIT 3D VIEWER END -->
 </body></html>

@@ -3,16 +3,18 @@ from .bambu import BambuAdapter
 from .base import PrinterAdapter
 from .creality import CrealityAdapter
 from .moonraker import MoonrakerAdapter
+from .snapmaker import SnapmakerU1Adapter
 
 CATALOG = (
     {"id": "bambu_lan", "brand": "Bambu Lab", "available": True, "protocol": "MQTT / FTPS"},
     {'id': 'creality', 'brand': 'Creality (monitoring)', 'available': True, 'protocol': 'WebSocket 9999'},
+    {"id": "snapmaker_u1", "brand": "Snapmaker U1 (monitoring)", "available": True, "protocol": "Moonraker HTTP"},
     {"id": "anycubic", "brand": "Anycubic", "available": False},
     {"id": "prusa", "brand": "Prusa", "available": False},
     {"id": "moonraker", "brand": "Klipper / Moonraker (monitoring only)", "available": True, "protocol": "HTTP"},
     {"id": "octoprint", "brand": "OctoPrint", "available": False},
 )
-ADAPTERS = {"bambu_lan": BambuAdapter, "moonraker": MoonrakerAdapter, "creality": CrealityAdapter}
+ADAPTERS = {"bambu_lan": BambuAdapter, "moonraker": MoonrakerAdapter, "creality": CrealityAdapter, "snapmaker_u1": SnapmakerU1Adapter}
 
 def create_adapter(row) -> PrinterAdapter:
     key = row["adapter"]

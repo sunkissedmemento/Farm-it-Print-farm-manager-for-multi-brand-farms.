@@ -1,0 +1,27 @@
+/* Six tracks shared by header and rows; explicit placement beats legacy rules. */
+.farm-printers-wrap.farm-brand-list { --farm-printer-tracks: minmax(220px,1.25fr) minmax(150px,1fr) minmax(120px,.8fr) minmax(170px,1fr) minmax(230px,1.35fr) 108px; }
+.farm-printers-wrap.farm-brand-list.farm-list .farm-list-head,
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile { grid-template-columns:var(--farm-printer-tracks); }
+.farm-printers-wrap.farm-brand-list.farm-list .farm-list-head,
+.farm-workspace .farm-brand-list #grid.farm-list-mode { min-width:998px; }
+.farm-brand-label { display:none; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile .farm-brand-label { display:block;color:var(--mute);font-size:12px;font-weight:650;margin-bottom:4px; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .head { grid-column:1;align-items:flex-start;justify-content:center;text-align:left; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .head > div { width:100%;min-width:0;overflow-wrap:anywhere; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .job { grid-column:2; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .bedwrap { grid-column:3; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .temps { grid-column:4;min-width:0;position:relative; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .fil { grid-column:5;min-width:0;position:relative; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > .foot { grid-column:6; }
+.farm-workspace .farm-brand-list #grid.farm-list-mode > .tile > :is(.head,.job,.bedwrap,.temps,.fil,.foot) { grid-row:1/3; }
+.farm-files-wrap.farm-list .farm-list-head,
+.farm-workspace #fgrid.farm-list-mode > .tile { grid-template-columns:86px minmax(260px,1fr) 288px; }
+.farm-files-wrap.farm-list .farm-list-head,
+.farm-workspace #fgrid.farm-list-mode { min-width:650px; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:6px;padding:8px;align-items:stretch; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot > .btns { display:contents; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot button { width:100%;min-width:0;white-space:nowrap;text-align:center;margin:0;padding:7px 6px; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot [data-view] { grid-column:1;grid-row:1; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot [data-fprint] { grid-column:2;grid-row:1; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot [data-farm-rename-file] { grid-column:1;grid-row:2; }
+.farm-workspace #fgrid.farm-list-mode > .tile > .foot [data-fdel] { grid-column:2;grid-row:2; }

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from . import config, gcode
 from .printers import creality_calibration as cc
 from .printers import creality_feed as cf
+from .printers.snapmaker import validate_ip as validate_u1_ip
 from .printer import FIL, Printer
 from .printers import ADAPTERS, CATALOG, PrinterAdapter, create_adapter
 
@@ -75,7 +76,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.10-alpha'
+    s['farmit_version'] = '0.2.11.5-alpha'
     return s
 
 
@@ -189,6 +190,13 @@ def add_printer(b: NewPrinter):
         serial = 'creality-'+b.ip
         b.api_port = 9999
         b.code = ''
+    elif b.adapter == 'snapmaker_u1':
+        try: validate_u1_ip(b.ip)
+        except ValueError as exc: raise HTTPException(400, str(exc))
+        vendor, model = 'Snapmaker', 'U1'
+        serial = 'snapmaker-u1-'+b.ip
+        if db.execute("SELECT 1 FROM printers WHERE ip=?", (b.ip,)).fetchone():
+            raise HTTPException(409, 'A printer at this IP is already added')
     else:
         vendor, model = b.vendor.strip(), b.configured_model.strip()
         if not vendor or not model: raise HTTPException(400, "Enter the actual printer brand and model.")
@@ -914,7 +922,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.10-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.11.5-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):
@@ -996,5 +1004,8 @@ def collect_all_finished(b: dict):
 # Farm-it v0.2.3 experimental routes
 from .experimental_routes import install as install_experimental_routes
 install_experimental_routes(app, get_printer, get_file, fpath, snap)
+
+from .printers.environment_controls import install as install_environment
+install_environment(app, get_printer, snap)
 
 app.mount("/static", StaticFiles(directory=config.FRONTEND_DIR), name="static")

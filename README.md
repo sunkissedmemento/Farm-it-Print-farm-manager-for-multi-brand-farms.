@@ -284,3 +284,7 @@ Calibration no longer requires print collection. Group calibration includes capa
 - Creality feed/retract requires supervised physical verification; persistent maintenance hold prevents print dispatch until resolved. No automatic retries. External spool and other models remain unsupported for remote filament motion until validated.
 - Selective collection of finished and failed prints, with clear-bed confirmation; recognized calibration jobs excluded.
 - Retains v0.2.9.3 calibration logic.
+
+
+## v0.3.0-alpha — Auto Harvest preview
+Automatic plate metadata/nominal lookup, forward sweep preview, experimental A1 generation with measured setup, download and Files upload. Other models preview only. Supervised cooling/clearance confirmation; no automatic clearance sensor. Original file retained.
