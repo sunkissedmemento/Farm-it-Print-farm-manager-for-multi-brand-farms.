@@ -2,6 +2,7 @@
 
 ### One platform. Multiple brands. Smarter printing.
 
+![Version](https://img.shields.io/badge/version-0.2.15.5--alpha-blue)
 ![Status](https://img.shields.io/badge/status-alpha-orange)
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
@@ -9,9 +10,18 @@
 
 **Farm-it** is a local-first 3D print farm management platform designed to bring printers from different manufacturers into a single web dashboard. The goal is to simplify machine monitoring, print job distribution, filament management, and production workflows without switching between brand-specific applications.
 
-> **Development status:** The current alpha focuses on Bambu Lab LAN communication. Automatic AMS filament loading and active filament verification have been confirmed working in operator hardware testing. Multi-brand support, automated job scheduling, and Raspberry Pi packaging are planned, not yet available. The current application interface is still named Bambu Farm.
+> **Development status:** **v0.2.15.5-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.3.0-alpha is a separate experimental preview, not the current backend version.
 
-## Latest patch update
+## Latest release — v0.2.15.5-alpha
+
+- Experimental Camera Wall and go2rtc streaming integration.
+- Kobra X calibration preferences and passive report capture.
+- Updated Anycubic and Camera Wall frontend assets and reported installer reference-detection hotfix.
+- Current backend version verified in repository source; installer and physical operation validation remain pending.
+
+See the release history below for earlier changes.
+
+## Initial AMS automation milestone
 
 ### v0.1.1-alpha — AMS Automation & Multi-Printer Management
 
@@ -53,7 +63,7 @@
 - Raw `.gcode` jobs are not supported for automatic AMS mapping; use sliced `.gcode.3mf` files instead.
 - Multi-filament, dual-nozzle, and broader model/firmware compatibility require further validation.
 
-## Features available in the prototype
+## Current features
 
 - **Live printer dashboard:** Connection status, print progress, temperatures, layer information, and estimated time remaining when reported by the printer.
 - **Print controls:** Start compatible jobs, pause, resume, and stop printing over the local network.
@@ -65,15 +75,23 @@
 - **Job safeguards:** Reduce concurrent requests with per-printer locking, avoid filament changes during upload-only operations, and report unconfirmed AMS loads as failures.
 - **Local storage:** Store registered printers, filament brand information, and file metadata in SQLite, with uploaded files stored locally.
 
+- **Workspace organization:** Printer and file renaming, tags, folders, search and sorting.
+- **Calibration and collection:** Individual and group operations, independent calibration eligibility, and supervised clear-bed confirmation.
+- **Multi-brand filament operations:** AMS, experimental K2-family CFS and Anycubic ACE controls; U1 toolhead and printer-reported RFID information where available.
+- **Environment controls:** Lighting and fan controls on supported devices.
+- **3D preview:** Interactive extrusion visualization with rotation, pan and zoom.
+- **Camera Wall:** Experimental brand-grouped camera monitoring, filters, selection and collection/calibration actions using go2rtc streaming.
+
 ## Printer compatibility
 
 | Brand / platform | Status |
 | --- | --- |
 | Bambu Lab | Initial LAN integration implemented; automatic AMS loading and verification confirmed in operator hardware tests. Broader model and firmware compatibility still require testing. |
-| Creality | Proposed future integration |
-| Anycubic | Proposed future integration |
+| Creality | Native LAN monitoring and experimental dispatch/calibration; K2-family CFS operations. K1, K1 Max, K1C, K2, K2 Pro, K2 Plus, Hi and K3 are integration targets; Ender-3 V4 identification is provisional. |
+| Anycubic | Experimental native LAN discovery, dispatch, ACE and collection controls; Kobra X calibration preferences and passive reports. |
+| Snapmaker U1 | Experimental native monitoring, dispatch and printer-reported RFID/toolhead information. |
 | Prusa | Proposed future integration |
-| Klipper / Moonraker | Proposed future integration |
+| Klipper / Moonraker | Experimental read-only monitoring. |
 | OctoPrint-compatible printers | Proposed future integration |
 
 The objective is to use brand-specific integrations behind a common dashboard. Available controls will depend on each printer's supported interfaces and firmware.
@@ -87,12 +105,14 @@ The objective is to use brand-specific integrations behind a common dashboard. A
 | Live updates | WebSocket |
 | Bambu communication | MQTT over TLS and implicit FTPS |
 | Database | SQLite |
+| Additional printer interfaces | Native Creality WebSocket/HTTP, U1 Moonraker and native start, Anycubic native LAN |
+| Camera streaming | go2rtc (experimental) |
 | Current development environment | Windows PC / laptop |
 | Target standalone deployment | Raspberry Pi 5 (planned) |
 
 ## Getting started (Windows)
 
-Requirements: Python 3.12 (add it to PATH), Git, PowerShell, and a compatible Bambu Lab printer reachable on your local network with LAN mode enabled.
+Requirements: Python 3.12 (add it to PATH), Git, PowerShell, and a compatible printer reachable on your local network with LAN access enabled.
 
 Clone the repository:
 
@@ -109,9 +129,9 @@ Start the development server:
 
 The script creates a virtual environment, installs the backend dependencies, and launches the application. Open **http://localhost:8080** in your browser. If PowerShell blocks the script, review your execution policy; for a trusted local script, the existing project suggests `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
-To add a printer, select **Add printer**, then enter its name, local IP address, serial number, and LAN access code. Once connected, upload a compatible sliced file, select one or more compatible printers, review the pre-print checks, and confirm the beds are clear before starting. For automatic AMS printing, use a sliced `.gcode.3mf` file and ensure the spool material and color settings are correct. Auto mode prioritizes compatible material and color; a single-printer job also allows a manual slot override.
+To add a printer, select **Add printer**, then select the appropriate adapter and enter its local IP address and any required credentials or configuration. Bambu registration requires serial number and LAN access code; Creality supports IP-first identification; U1 uses its Moonraker settings; Anycubic registration requires the actual installed nozzle diameter. Once connected, upload a compatible sliced file, select one or more compatible printers, review the pre-print checks, and confirm the beds are clear before starting. For automatic AMS printing, use a sliced `.gcode.3mf` file and ensure the spool material and color settings are correct. Auto mode prioritizes compatible material and color; a single-printer job also allows a manual slot override.
 
-To test printer communication independently, run from the repository root after setup (replace the example values):
+To test Bambu printer communication independently, run from the repository root after setup (replace the example values):
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\spike.py 192.168.1.100 YOUR_SERIAL YOUR_LAN_CODE
@@ -152,7 +172,16 @@ Farm-it/
 - [x] Per-printer upload and print-start progress reporting
 - [ ] AMS busy-state handling and further color matching refinements
 - [ ] Broader Bambu Lab model and firmware validation
-- [ ] Multi-brand printer adapter architecture and additional integrations
+- [x] Multi-brand adapter architecture and initial Creality, Snapmaker U1 and Anycubic integrations
+- [x] Individual/group calibration, filament operations and collection workflows (capability-dependent)
+- [x] Environment controls and interactive 3D preview
+- [x] Printer-reported RFID and experimental ACE integration
+- [x] Experimental Camera Wall and Kobra X calibration preferences
+- [ ] Cross-brand hardware validation and feature parity
+- [ ] Kobra X connection, print-start, calibration and collection reliability
+- [ ] U1 native operation and RFID validation
+- [ ] Camera streaming reliability
+- [ ] Auto Harvest hardware validation
 - [ ] Centralized print queue and automated scheduling
 - [ ] Validated multi-filament job support and multi-plate file selection
 - [ ] Production history, utilization reports, and maintenance tracking
@@ -161,7 +190,7 @@ Farm-it/
 
 ## v0.1.2-alpha — Workspace and Operational Improvements
 
-Proposed update (December 11, 2026; local integration and hardware validation pending).
+Historical update (December 11, 2026; workspace changes subsequently present in repository source).
 
 - Rename files in the library without changing their stored filenames, and rename registered printers.
 - Print setup: searchable and sortable scrollable printer table; model/nozzle compatibility filtering; select available printers; preserve selections during filtering.
@@ -174,8 +203,8 @@ Proposed update (December 11, 2026; local integration and hardware validation pe
 | --- | --- | --- |
 | 1 | Core Bambu LAN integration | Implemented |
 | 2 | AMS automation and batch printing | Implemented for supported workflows |
-| 3 | Workspace UI and operations | In development |
-| 4 | Multi-brand adapter architecture and integrations | Planned / foundation under development |
+| 3 | Workspace UI and operations | Implemented; refinements ongoing |
+| 4 | Multi-brand adapter architecture and integrations | Experimental integrations implemented; validation ongoing |
 | 5 | Persistent production queue, scheduling and reporting | Planned |
 | 6 | Farm-it Continuous Production (FCP) and ESP32 extraction | Deferred / planned |
 | 7 | Raspberry Pi standalone deployment | Planned |
@@ -197,7 +226,7 @@ The adapter normalizes printer state, progress, temperatures and file name into 
 
 Farm-it is an early-stage alpha project, not a production-ready farm controller. The verified automatic AMS workflow targets supported single-filament `.gcode.3mf` jobs with conventional four-slot AMS units. Raw `.gcode` does not support guaranteed automatic AMS mapping. The current file importer selects the first matching sliced plate from a 3MF archive. Multi-filament and dual-nozzle workflows, automatic queue scheduling, and broad firmware compatibility are not yet fully validated or available.
 
-Use only on a trusted local network. The prototype does not implement application authentication, stores printer access codes in the local database, and disables printer TLS certificate verification. Do not expose the service to the public internet, share the data directory, or start prints without verifying the machine and build plate in person.
+Camera streaming, native U1 and Anycubic operation, and Creality model-specific controls remain experimental. Use only on a trusted local network. The prototype does not implement application authentication, stores printer access codes in the local database, and disables printer TLS certificate verification. Do not expose the service to the public internet, share the data directory, or start prints without verifying the machine and build plate in person.
 
 ## Contributing
 
@@ -286,5 +315,58 @@ Calibration no longer requires print collection. Group calibration includes capa
 - Retains v0.2.9.3 calibration logic.
 
 
-## v0.3.0-alpha — Auto Harvest preview
+## v0.2.11 series — Environment controls and workspace improvements
+
+Repository checkpoint: **v0.2.11.5-alpha**. Earlier individual patch boundaries are not available in the reviewed commit history.
+
+- Added shared printer lighting and fan controls, subject to reported capabilities.
+- Improved printer list layout, brand identification and shared workspace presentation.
+- Added interactive 3D G-code extrusion preview with rotation, pan and zoom.
+- Added initial Snapmaker U1 IP registration and experimental toolhead monitoring, including material, color, nozzle, temperature and filament presence where reported.
+- Existing calibration, filament operations and collection workflows retained.
+
+## v0.2.12–v0.2.13 series — U1 and Anycubic integration development
+
+Intermediate patches were consolidated into later repository commits. Development reports describe the following work; exact individual hotfix attribution and successful hardware operation are not independently verified.
+
+- Developed U1 native file upload and print initiation, pause/resume/stop and printer-reported RFID information.
+- Developed native Anycubic discovery, monitoring, print dispatch and ACE integration.
+- Investigated file upload without print initiation, Kobra X failed-fetch errors and repeated collection loops.
+- Continued printer status synchronization and capability-based operation checks.
+
+## v0.2.14-alpha — Native Anycubic and U1 operations
+
+- Added native Anycubic G-code storage and dispatch, discovery and explicit operation endpoints.
+- Added ACE filament management, temperature controls and maintenance holds.
+- Added native pause, resume and stop operations.
+- Added per-completion collection keys to preserve acknowledgments across transient printer reports.
+- Added experimental U1 native upload/start and upload-response parsing without automatic G-code command remapping.
+- Added U1 native controls and printer-reported RFID/toolhead information.
+- Successful upload alone does not confirm print initiation. Physical hardware validation remains required.
+
+## v0.2.15 series — Camera Wall and Kobra X calibration
+
+Repository checkpoint: **v0.2.15.5-alpha**.
+
+- Added experimental centralized Camera Wall, brand grouping, status filters and camera selection.
+- Integrated collection and calibration actions into Camera Wall.
+- Added go2rtc executable for camera streaming.
+- Added Kobra X vibration compensation and flow calibration preferences, local SQLite preference storage and passive calibration event tracing.
+- Updated Anycubic adapter, dispatch and frontend assets.
+
+## v0.2.15.5-alpha — Installer and integration hotfix
+
+- Backend version and printer snapshots report 0.2.15.5-alpha; frontend Anycubic and Camera Wall assets use revision 02155.
+- Development reports identify dynamic Anycubic script and Camera Wall reference-detection installer corrections; installer execution has not been independently verified.
+- Retains previous calibration preferences and camera functionality.
+- Kobra X communication, physical calibration, print initiation, collection and camera streaming require continued validation.
+
+## v0.3.0-alpha — Auto Harvest preview (separate experimental track)
 Automatic plate metadata/nominal lookup, forward sweep preview, experimental A1 generation with measured setup, download and Files upload. Other models preview only. Supervised cooling/clearance confirmation; no automatic clearance sensor. Original file retained.
+
+## Release documentation policy
+
+Every subsequent patch must include an updated application version, README release notes, feature and fix descriptions, compatibility changes, known limitations, hardware validation status and applicable installation or upgrade instructions. Preserve historical entries and distinguish code presence from verified physical behavior. Do not represent an experimental preview as a stable release.
+
+**Current backend version:** v0.2.15.5-alpha  
+**Status:** Active development / experimental alpha
