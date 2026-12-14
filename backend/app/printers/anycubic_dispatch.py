@@ -1,5 +1,5 @@
 """Native Anycubic storage and dispatch, shared by individual and batch paths."""
-import hashlib, re, time, zipfile
+import hashlib, re, time, zipfile, json
 from fastapi import HTTPException
 from .anycubic import rgb
 
@@ -34,6 +34,7 @@ def mapping(meta,s,slot=-1):
         if float(meta.get('nozzle'))<=0 or abs(float(meta['nozzle'])-float(d['nozzle_diameter']))>.001:raise ValueError()
     except (ValueError,TypeError,KeyError):errors.append('Slicer nozzle must match the operator-configured nozzle.')
     if not raw_kobra_x(meta,s) and (meta.get('kind')!='3mf' or not meta.get('plate')):errors.append('Use a single sliced .gcode.3mf with explicit material metadata.')
+    if str(s.get('anycubic_model_id'))=='20030':warnings[0]='Kobra X native bed-leveling option is sent; firmware acceptance is unverified.'
     if raw_kobra_x(meta,s):warnings.append('Experimental Kobra X raw G-code; firmware acceptance is not yet hardware verified.')
     if not 1<=len(fil)<=4:errors.append('One to four explicit filament records required.')
     box=single_ace(d)
@@ -126,16 +127,23 @@ def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=Tr
         stage='storage verification';p.verify_file(name,path.stat().st_size)
         if upload and on_progress:on_progress(path.stat().st_size,path.stat().st_size)
         if start:
-            m=verify();stage='native print start';p.set_hold('start',True);sent=True;start_at=time.monotonic()
+            m=verify();stage='native print start'
             # Kobra X: hardware-documented web root-storage start; S1 unchanged.
             # No automatic alternate-namespace retry: a timed-out start may already be accepted.
             is_kx=str(p.ident.get('modelId'))=='20030'
             channel='web' if is_kx or str(p.ident.get('modelId'))=='20025' else 'slicer'
             payload=kx_native_payload(name,m,path.stat().st_size,bed_leveling) if is_kx else print_payload(name,m)
+            # FARMIT_ANYCUBIC_CAL_SETUP_02155: optional settings only on existing KX print start.
+            if is_kx:
+                from .anycubic_calibration import apply_to_payload
+                payload=apply_to_payload(p.snapshot(),payload)
             p.set_hold('start',True);sent=True;start_at=time.monotonic()
+            # ANYCUBIC_RECOVERY_02141: payload contains no credentials or signed URLs.
             print('[Anycubic dispatch] native start channel='+channel+' file='+name,flush=True)
+            print('[Anycubic start payload] '+json.dumps({k:v for k,v in payload.items() if k not in ('url',)},separators=(',',':')),flush=True)
             try:
-                p.request('print','start',payload,timeout=30,channel=channel)
+                reply=p.request('print','start',payload,timeout=30,channel=channel)
+                print('[Anycubic start reply] '+json.dumps({k:reply.get(k) for k in ('type','action','code','state')},default=str),flush=True)
             except TimeoutError:
                 # Some firmware does not echo the command msgid. Verify fresh matching live job instead.
                 print('[Anycubic dispatch] start acknowledgement absent; checking live job without resending',flush=True)

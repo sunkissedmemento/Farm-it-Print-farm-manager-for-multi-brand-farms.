@@ -14,10 +14,11 @@
   const status=make('div',held?'Operation hold: '+reason:'LAN controls · experimental firmware support','sub');box.append(status);
   if(held){
    const resolve=btn('Resolve operation hold',async()=>{
-    if(resolveBusy.has(p.id)||!confirm('At '+p.name+': confirm no print or preparation is running or queued, no filament movement is pending, and the bed and toolhead are safe. Clear the local hold?'))return;
+    if(resolveBusy.has(p.id)||!confirm('At '+p.name+': confirm no print or preparation is running or queued, no filament movement is pending, and the bed is physically empty and toolhead safe. Clear the hold and acknowledge collection?'))return;
     resolveBusy.add(p.id);resolve.disabled=true;status.textContent='Checking fresh printer state…';
     try{
-     const j=await request(`/api/anycubic/${p.id}/operation`,{action:'resolve',confirm:true});
+     // ANYCUBIC_RECOVERY_02141: separate feeder safety from print recovery.
+     const j=p.anycubic_feed_hold ? await request(`/api/anycubic/${p.id}/operation`,{action:'resolve',confirm:true}) : await request(`/api/anycubic/${p.id}/recover-collected`,{confirm_clear:true});
      status.textContent=j.message||'Hold cleared';
      if(window.farmitRefreshCollection)await window.farmitRefreshCollection();
      const r=await fetch('/api/printers',{cache:'no-store'});if(!r.ok)throw Error('Status refresh HTTP '+r.status);
@@ -25,12 +26,41 @@
      if(!fresh||fresh.anycubic_uncertain||fresh.anycubic_feed_hold)throw Error('Hold status still unconfirmed');
      status.textContent=fresh.awaiting_collection?'Hold cleared. Remove the finished print and confirm collection.':'Hold cleared. Reopen printer details if actions have not refreshed.';
      resolve.hidden=true;
+     if(!fresh.awaiting_collection&&!fresh.anycubic_uncertain&&!fresh.anycubic_feed_hold)location.reload();
     }catch(e){status.textContent='Hold resolution: '+e.message+' — inspect printer before retrying.';}
     finally{resolveBusy.delete(p.id);resolve.disabled=false;}
    });resolve.disabled=!p.online||resolveBusy.has(p.id);box.append(resolve);
   }
   const b=btn('Open ACE / printer controls',()=>open(p.id));b.disabled=!p.online;box.append(b);
+  box.append(btn('Calibration setup / trace',()=>openCalibration(p.id)));
+  box.append(btn('View native diagnostic',async()=>{try{const r=await fetch(`/api/anycubic/${p.id}/diagnostic`,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();dlg.replaceChildren(make('h2','Native Anycubic diagnostic'),make('pre',JSON.stringify(data,null,2)),btn('Close',()=>dlg.close()));if(!dlg.open)dlg.showModal();}catch(e){status.textContent=e.message;}}));
  };
+ // FARMIT_ANYCUBIC_CAL_SETUP_02155: per-printer pre-print preferences, not standalone commands.
+ async function openCalibration(id){
+  if(dlg.open)dlg.close();dlg.replaceChildren(make('h2','Anycubic calibration setup'),make('p','Loading native capabilitiesâ€¦'));dlg.showModal();
+  try{
+   const base=`/api/anycubic/${id}`;
+   const read=async()=>{const r=await fetch(base+'/calibration-setup',{cache:'no-store'});const j=await r.json();if(!r.ok)throw Error(j.detail||'HTTP '+r.status);return j;};
+   const state=await read();
+   dlg.replaceChildren(make('h2','Calibration setup â€” '+(state.model||'Anycubic')),make('p','Firmware '+(state.firmware||'unknown')+' Â· standalone LAN command not verified','sub'));
+   dlg.append(make('p','Bed leveling follows the existing Send Print checkbox. The options below apply to the next individual or batch print on this Kobra X, not to a standalone calibration. Experimental: supervise the first test.','sub'));
+   const form=make('div',null,'farm-detail-box'),opts={};
+   for(const [key,label] of Object.entries({vibration_compensation:'Vibration compensation before print',flow_calibration:'Flow calibration before print'})){
+    const l=make('label'),c=make('input');c.type='checkbox';c.checked=!!state.preferences[key];c.disabled=!state.supported[key];opts[key]=c;l.append(c,document.createTextNode(' '+label+(c.disabled?' (not reported by firmware)':'')));form.append(l,make('div'));
+   }
+   const result=make('pre','No calibration command has been sent.');result.style.whiteSpace='pre-wrap';result.setAttribute('aria-live','polite');
+   const save=btn('Save pre-print options',async()=>{save.disabled=true;try{const body={confirm:true};for(const [k,c] of Object.entries(opts))body[k]=!c.disabled&&c.checked;await request(base+'/calibration-setup',body);result.textContent='Saved. Applies to future individual and batch prints; no motion started.';}catch(e){result.textContent=e.message;}finally{save.disabled=false;}});
+   save.disabled=!Object.values(state.supported).some(Boolean);form.append(save);dlg.append(form);
+   const tracebox=make('div',null,'farm-detail-box');tracebox.append(make('h3','Native calibration trace'),make('p','Start the recorder, then perform normal bed leveling from the printer touchscreen. When the printer finishes, stop and download the trace. No printer commands are sent by this recorder.','sub'));
+   const show=t=>{result.textContent=(t.active?'Recording â€” up to 15 minutes':'Recording stopped')+' Â· '+t.total+' reports captured';};show(state.trace);
+   const start=btn('Start recording',async()=>{if(!confirm('Start a passive native report recording? Existing unsaved recording will be replaced.'))return;try{show(await request(base+'/calibration-trace',{action:'start'}));}catch(e){result.textContent=e.message;}});
+   const stop=btn('Stop recording',async()=>{try{show(await request(base+'/calibration-trace',{action:'stop'}));}catch(e){result.textContent=e.message;}});
+   const download=btn('Download JSON trace',async()=>{try{const j=await read();const blob=new Blob([JSON.stringify({model:j.model,firmware:j.firmware,trace:j.trace},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='Anycubic-calibration-trace-'+id+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);show(j.trace);}catch(e){result.textContent=e.message;}});
+   tracebox.append(start,stop,download,btn('Refresh recording status',async()=>{try{show((await read()).trace);}catch(e){result.textContent=e.message;}}));dlg.append(tracebox,result,btn('Close',()=>dlg.close()));
+  }catch(e){dlg.replaceChildren(make('p',e.message),btn('Close',()=>dlg.close()));}
+ }
+ window.farmitAnycubicCalibration=openCalibration;
+
  async function open(id){
   dlg.replaceChildren(make('h2','Anycubic LAN controls'),make('p','Loading live printer data...'),btn('Close',()=>dlg.close()));if(!dlg.open)dlg.showModal();
   try{
@@ -48,7 +78,7 @@
    const ace=section('ACE / ACE Pro');for(const t of slots){const line=make('div',`${t.box}:${t.index+1} · ${t.material||'Unknown'} · ${t.present?'Configured / present':'Empty or unverified'} · ${t.loaded?'Loaded':t.rfid?'RFID metadata':'Manual metadata'}`);ace.append(line);}
    if(boxIds.length){const box=field(ace,'ACE box ID',boxIds[0]),slot=field(ace,'Slot (1–4)',1),mat=field(ace,'Material','PLA','text'),col=field(ace,'Color','#FFFFFF','color');const loc=()=>({box:Number(box.value),slot:Number(slot.value)-1});for(const a of ['load','unload'])ace.append(btn(a+' selected slot',()=>go({action:a,...loc()})),btn('Group '+a,()=>go({action:a,...loc()},true)));ace.append(btn('Set material / color',()=>go({action:'edit',...loc(),material:mat.value,color:col.value})));const temp=field(ace,'Drying temperature °C',45),dur=field(ace,'Drying duration (min)',120);ace.append(btn('Start drying',()=>go({action:'dry',box:Number(box.value),temperature:Number(temp.value),duration:Number(dur.value)})),btn('Stop drying',()=>go({action:'dry_stop',box:Number(box.value)})),btn('Enable auto-refill',()=>go({action:'autofeed',box:Number(box.value),value:1})),btn('Disable auto-refill',()=>go({action:'autofeed',box:Number(box.value),value:0})));}
    else ace.append(make('p','No fresh ACE telemetry.','sub'));
-   dlg.append(group,make('p','Standalone calibration, camera playback and multi-box mapping are not enabled. Bed leveling uses the sliced file / firmware defaults.','sub'),result,btn('Refresh',()=>open(id)),btn('Close',()=>dlg.close()));
+   dlg.append(group,make('p','Standalone LAN calibration is unverified. Open Calibration setup for optional pre-print calibration and passive diagnostics. Multi-box mapping is not enabled.','sub'),result,btn('Refresh',()=>open(id)),btn('Close',()=>dlg.close()));
   }catch(e){dlg.replaceChildren(make('p',e.message),btn('Close',()=>dlg.close()));}
  }
 })();

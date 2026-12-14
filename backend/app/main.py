@@ -81,7 +81,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.14-alpha'
+    s['farmit_version'] = '0.2.15.5-alpha'
     return s
 
 
@@ -128,6 +128,7 @@ async def lifespan(app):
         p = create_adapter(row); printers[p.id] = p; p.start()
     task = asyncio.create_task(broadcaster())
     yield
+    camera_pool.close()
     task.cancel()
     for p in printers.values(): p.stop()
 
@@ -265,6 +266,7 @@ def calibration_reason(s):
     if state == "FAILED": return "Failed - resolve printer error first"
     if s.get("filament_hold"): return "Filament operation pending"
     if s.get("calibration_hold"): return "Calibration pending - verify at printer"
+    if s.get("adapter") == "anycubic": return "Standalone LAN calibration not verified; open Anycubic calibration setup for pre-print options"
     if not s.get("capabilities", {}).get("calibration"): return s.get("calibration_reason") or "Remote calibration not supported"
     if s.get("adapter") == "creality" and state not in ("IDLE", "FINISH"): return "Printer must be idle"
     if state not in ("IDLE", "FINISH", "FAILED"): return "Not ready: " + str(state or "Unknown")
@@ -980,7 +982,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.14-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.15.5-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):
@@ -1037,6 +1039,51 @@ def awaiting_collection(p, s=None):
     if s.get("adapter", "bambu_lan") == "bambu_lan" and cc.bambu_calibration(d): return False
     return s["online"] and d.get("gcode_state") == "FINISH" and finished_collected.get(p.id) != finish_key(d)
 
+# ANYCUBIC_RECOVERY_02141: one operator-confirmed recovery and collection under the job lock.
+@app.post("/api/anycubic/{pid}/recover-collected")
+def anycubic_recover_collected(pid: int, b: dict):
+    if b.get("confirm_clear") is not True:
+        raise HTTPException(400, "Inspect printer: no active or queued job, no feeder movement, bed clear.")
+    p=get_printer(pid)
+    if p.snapshot().get("adapter") != "anycubic": raise HTTPException(400,"Not an Anycubic printer.")
+    if not p.job_lock.acquire(False): raise HTTPException(409,"Printer has an active Farm-it operation.")
+    try:
+        try:
+            p.refresh()
+            first=p.snapshot()
+            p.refresh()
+            second=p.snapshot()
+        except (TimeoutError,RuntimeError) as e: raise HTTPException(504,"Fresh native telemetry unavailable; hold retained.") from e
+        for s in (first,second):
+            d=s.get("print",{})
+            if not s.get("online") or d.get("anycubic_machine_free") is not True or d.get("gcode_state") not in ("IDLE","FINISH","FAILED"):
+                raise HTTPException(409,"Printer is not confirmed idle; hold retained.")
+            if s.get("anycubic_feed_hold"): raise HTTPException(409,"Resolve feeder movement separately after physical inspection.")
+            if d.get("nozzle_target_temper") != 0 or d.get("bed_target_temper") != 0:
+                raise HTTPException(409,"Heater targets are not zero; verify printer before recovery.")
+        d=second["print"]; state=d["gcode_state"]
+        if first["print"].get("gcode_state") != state or finish_key(first["print"]) != finish_key(d):
+            raise HTTPException(409,"Native job changed during recovery; inspect printer again.")
+        if state in ("FINISH","FAILED") and not d.get("anycubic_collection_key"):
+            raise HTTPException(409,"No stable terminal job identity; hold retained.")
+        if state=="FINISH": finished_collected[pid]=finish_key(d)
+        if state=="FAILED": anycubic_failed_collected[pid]=finish_key(d)
+        p.set_hold("start",False)
+        result=snap(p)
+        return {"ok":True,"message":"Inspection recorded; start hold cleared and terminal job collected.","eligible":bool(result.get("capabilities",{}).get("remote_print") and not result.get("awaiting_collection")),"printer":result}
+    finally:p.job_lock.release()
+
+@app.get("/api/anycubic/{pid}/diagnostic")
+def anycubic_diagnostic(pid: int):
+    p=get_printer(pid)
+    if p.snapshot().get("adapter") != "anycubic": raise HTTPException(400,"Not an Anycubic printer.")
+    with p.lock:
+        info=dict(p.info)
+        # Keep only known native fields; never export auth, broker credentials or signed URLs.
+        job_fields=("filename","origin3mf","task_id","taskid","localtask","state","print_status","pause","progress","curr_layer","total_layers")
+        def job(v): return {k:v[k] for k in job_fields if k in v} if isinstance(v,dict) else None
+        return {"firmware":info.get("version"),"state":info.get("state"),"project":job(info.get("project")),"last_project":job(info.get("last_project")),"features":info.get("features"),"start_report":dict(p.start_report),"uncertain":p.uncertain,"feed_hold":p.feed_hold}
+
 @app.post("/api/printers/{pid}/collect-finished")
 def collect_finished(pid: int, b: dict):
     if b.get("confirm_clear") is not True: raise HTTPException(400, "Confirm the build plate is clear.")
@@ -1075,5 +1122,11 @@ install_environment(app, get_printer, snap)
 
 from .printers.anycubic_operations import install as install_anycubic
 install_anycubic(app,get_printer,snap)
+# FARMIT_ANYCUBIC_CAL_SETUP_02155
+from .printers.anycubic_calibration import install as install_anycubic_calibration
+install_anycubic_calibration(app,get_printer)
 
+# FARMIT_CAMERA_WALL_0215
+from .camera_wall import install as install_camera_wall
+camera_pool = install_camera_wall(app, get_printer)
 app.mount("/static", StaticFiles(directory=config.FRONTEND_DIR), name="static")

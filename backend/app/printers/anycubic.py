@@ -219,6 +219,13 @@ class AnycubicAdapter(MoonrakerAdapter):
     def _on_message(self,client,userdata,msg):
         try:
             r=obj(json.loads(msg.payload)); kind=r.get('type'); action=r.get('action'); d=obj(r.get('data'))
+            # FARMIT_ANYCUBIC_CAL_SETUP_02155: passive, bounded, opt-in report capture.
+            try:
+                from . import anycubic_calibration as ac_cal
+                ac_cal.observe(self,r,retained=getattr(msg,'retain',False))
+            except Exception:
+                pass  # Diagnostics must never interrupt printer telemetry.
+
             if kind=='' or getattr(msg,'retain',False):return
             if not kind and d:
                 parts=msg.topic.split('/');kind=parts[7] if len(parts)>7 and parts[7] in set(QUERIES)|{'file','print','video'} else None
