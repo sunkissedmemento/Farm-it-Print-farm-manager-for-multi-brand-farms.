@@ -239,7 +239,7 @@ function cls(p){if(!p.online)return 'off';const s=p.print.gcode_state;
  if(s==='FAILED'&&p.acked)return 'idle';
  if(s==='CALIBRATING'||s==='FAILED'||s==='PAUSE'||p.print.print_error>0||(p.print.hms||[]).length)return 'attention';return 'idle';}
 const modelLabel=p=>p.model?p.model+(p.combo===true?' Combo':p.combo===false?' Non Combo':''):(p.brand?p.brand+' · Unknown model':'Unknown model');
-function fil(p){const d=p.print;if(p.adapter==='snapmaker_u1')return u1Fil(p);if(!p.online||p.capabilities?.filament_settings===false)return '';
+function fil(p){const d=p.print;if(p.adapter==='anycubic')return (d.anycubic_slots||[]).map(h=>`<span class="sub" style="display:inline-block;margin:4px"><i style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${Array.isArray(h.color)?'rgb('+h.color.map(Number).join(',')+')':'transparent'}"></i> ${esc('ACE '+h.box+':'+(h.index+1)+' '+(h.material||'Unknown')+(h.loaded?' · Loaded':''))}</span>`).join('');if(p.adapter==='snapmaker_u1')return u1Fil(p);if(!p.online||p.capabilities?.filament_settings===false)return '';
  const units=d.ams?.ams||[];const printing=['RUNNING','PAUSE','PREPARE'].includes(d.gcode_state);
  let now=parseInt(d.ams?.tray_now);if(!(now===254||(now>=0&&now<16)))now=NaN;  // 254 = external spool, 255/missing = nothing loaded
  const act=printing?(Number.isNaN(now)?(units.length?NaN:254):now):NaN;  // a printer without an AMS can only print from the external spool
@@ -253,17 +253,18 @@ function fil(p){const d=p.print;if(p.adapter==='snapmaker_u1')return u1Fil(p);if
 function u1Fil(p){
  if(!p.online)return '';
  const tools=p.print.u1_toolheads||[];
- return '<div class="sub">Toolheads · monitoring only</div><div class="fil">'+tools.map(h=>{
+ return '<div class="sub">Toolheads · native RFID / reported data</div><div class="fil">'+tools.map(h=>{
  const rgb=/^#[0-9a-f]{6}$/i.test(h.color||'')?h.color:'transparent';
  const temp=h.temperature==null?'—':t(h.temperature), target=h.target==null?'':` / ${t(h.target)}`;
- return `<div class="slot${h.active?' use':''}" title="${esc([h.vendor,h.source,h.present===true?'Filament detected':h.present===false?'No filament':'Presence unknown'].filter(Boolean).join(' · '))}"><i style="--c:${rgb}"></i><span>${esc(h.label)}${h.active?' · Active':''}</span><b>${esc(h.material||'Unknown')}</b><small>${esc(temp+target)} · ${h.nozzle==null?'Nozzle ?':esc(h.nozzle+' mm')}</small><small>${h.present===true?'Loaded':h.present===false?'Empty':'Presence unknown'}</small></div>`;
+ return `<div class="slot${h.active?' use':''}" title="${esc([h.vendor,h.source,h.present===true?'Filament detected':h.present===false?'No filament':'Presence unknown'].filter(Boolean).join(' · '))}"><i style="--c:${rgb}"></i><span>${esc(h.label)}${h.active?' · Active':''}</span><b>${esc(h.material||'Unknown')}</b><small>${esc(temp+target)} · ${h.nozzle==null?'Nozzle ?':esc(h.nozzle+' mm')}</small><small>${h.present===true?'Loaded':h.present===false?'Empty':'Presence unknown'}</small><small>${h.rfid?'RFID recognized':h.source?esc(h.source):'RFID not confirmed'}</small></div>`;
  }).join('')+'</div>';
 }
 const slotPresent=(d,slot)=>{const a=d.ams||{};
  if(slot===254)return (a.ams||[]).length||!Number.isInteger(d.hw_switch_state)?null:(d.hw_switch_state&1)===1;
  const n=parseInt(a.tray_exist_bits,16);return isNaN(n)?null:Math.floor(n/2**slot)%2===1;};
 let qual={};
-const ready=p=>!p.filament_hold&&!p.calibration_hold&&p.capabilities?.remote_print!==false&&p.online&&!p.awaiting_collection&&(['IDLE','FINISH'].includes(p.print.gcode_state)||(p.print.gcode_state==='FAILED'&&!!p.acked));
+function u1SendReason(p){if(p.adapter!=='snapmaker_u1')return '';if(!p.online)return 'Printer offline';if(p.filament_hold||p.calibration_hold)return 'Maintenance pending';if(p.awaiting_collection)return 'Collect the finished print first';if(p.capabilities?.remote_print!==true)return p.u1_print_reason||'U1 printing capability not verified';if(!['IDLE','FINISH'].includes(p.print?.gcode_state))return 'Printer not idle: '+(p.print?.gcode_state||'Unknown');return '';}
+const ready=p=>(p.adapter!=='anycubic'||p.print?.anycubic_machine_free===true)&&!p.filament_hold&&!p.calibration_hold&&p.capabilities?.remote_print!==false&&p.online&&!p.awaiting_collection&&(['IDLE','FINISH'].includes(p.print.gcode_state)||(p.print.gcode_state==='FAILED'&&!!p.acked));
 const MODS={3:'Motion',5:'Main board',7:'AMS',8:'Toolhead',12:'Camera'};
 function alertsHtml(d,acked){
  if(acked&&d.gcode_state==='FAILED')return `<div class="okmsg">Failure cleared by operator. Ready for a new print.</div>`;
@@ -277,7 +278,7 @@ function alertsHtml(d,acked){
  return L.length?`<div class="warn">${L.join('<br>')}<br><small>Click a code for Bambu's explanation. Also check the printer screen.</small></div>`:'';}
 function tile(p){
  const d=p.print,k=cls(p),gs=d.gcode_state;
- const idle=ready(p),active=p.capabilities?.pause_resume_stop!==false&&p.online&&(gs==='RUNNING'||gs==='PAUSE'||gs==='PREPARE');
+ const idle=p.adapter==='snapmaker_u1'?!u1SendReason(p):ready(p),active=p.capabilities?.pause_resume_stop!==false&&p.online&&(gs==='RUNNING'||gs==='PAUSE'||gs==='PREPARE');
  const [label,col]=!p.online?['Offline','--off']:(STATES[gs]||[gs||'Unknown','--off']);
  const pct=p.online?(d.mc_percent||0):0,running=k==='printing';
  const e=!p.online&&p.message?`<div class="warn">${esc(p.message)}</div>`:alertsHtml(d,p.acked);
@@ -292,7 +293,7 @@ function tile(p){
  <div><small>Bed</small><span>${t(d.bed_temper)}${d.bed_target_temper>0?` <em>/${t(d.bed_target_temper)}</em>`:''}</span></div>
  <div><small>Chamber</small><span>${t(d.chamber_temper)}</span></div></div>
  ${fil(p)}
- <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${p.filament_hold?`<button class="btn sm" data-feed-confirm="${p.id}">Verify filament operation</button>`:''}${p.calibration_hold?`<button class="btn sm" data-cal-confirm="${p.id}">Resolve calibration status</button>`:''}<button class="btn sm" data-farm-rename-printer="${p.id}">Rename</button>${p.awaiting_collection?`<button class="btn sm" data-farm-collect="${p.id}">Collected</button>`:''}${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm" data-am-action="load" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Load</button><button class="btn sm" data-am-action="unload" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Unload</button><button class="btn sm" data-cal="${p.id}" ${calReason(p)?'disabled':''} title="${esc(calReason(p)||p.calibration_reason||'Bed leveling, vibration and motor noise calibration')}">Calibrate</button><button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'}>Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
+ <div class="foot"><span class="sub">${esc(p.serial)}</span><div class="btns">${p.filament_hold?`<button class="btn sm" data-feed-confirm="${p.id}">Verify filament operation</button>`:''}${p.calibration_hold?`<button class="btn sm" data-cal-confirm="${p.id}">Resolve calibration status</button>`:''}<button class="btn sm" data-farm-rename-printer="${p.id}">Rename</button>${p.awaiting_collection?`<button class="btn sm" data-farm-collect="${p.id}">Collected</button>`:''}${active?(gs==='PAUSE'?`<button class="btn sm" data-ctl="resume" data-id="${p.id}">Resume</button>`:`<button class="btn sm" data-ctl="pause" data-id="${p.id}">Pause</button>`)+`<button class="btn sm danger" data-ctl="stop" data-id="${p.id}">Stop</button>`:(p.online&&gs==='FAILED'&&!p.acked?`<button class="btn sm" data-collected="${p.id}" title="Confirm the failed print is cleared from the bed">✓ Collected</button>`:'')+`<button class="btn sm" data-am-action="load" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Load</button><button class="btn sm" data-am-action="unload" data-am-id="${p.id}" ${amEligible(p)?'':'disabled'}>Unload</button><button class="btn sm" data-cal="${p.id}" ${calReason(p)?'disabled':''} title="${esc(calReason(p)||p.calibration_reason||'Bed leveling, vibration and motor noise calibration')}">Calibrate</button><button class="btn sm primary" data-print="${p.id}" ${idle?'':'disabled'} title="${esc(u1SendReason(p)||'Send print')}">Send print</button><button class="btn sm danger" data-rm="${p.id}">Remove</button>`}</div></div></article>`;}
 const ORD={idle:0,printing:1,attention:2,off:3};
 function sortedPrinters(a,mode){const nm=(x,y)=>x.name.localeCompare(y.name,undefined,{numeric:true});
  const by={name:nm,status:(x,y)=>ORD[cls(x)]-ORD[cls(y)]||nm(x,y),
@@ -358,6 +359,14 @@ $('chips').onclick=e=>{const b=e.target.closest('[data-f]');if(b){filter=b.datas
 /* printers */
 function p4Sync(){
  const kind=$('printerAdapter').value, c=kind==='creality', u=kind==='snapmaker_u1', m=kind==='moonraker'||u, other=c||m, f=$('form').elements;
+ if(kind==='anycubic'){
+  $('p4fields').hidden=true;$('p4serial').hidden=true;f.serial.disabled=true;f.serial.required=false;
+  f.vendor.disabled=true;f.vendor.required=false;f.configured_model.disabled=true;f.configured_model.required=false;f.api_port.disabled=true;
+  f.code.closest('label').hidden=false;f.code.disabled=false;f.code.type='number';f.code.step='0.05';f.code.min='0.2';f.code.max='1';f.code.required=true;f.code.value='';
+  $('p4code').textContent='Installed nozzle diameter (mm)';$('p4hint').textContent='Enter actual nozzle size; identity is detected from printer IP.';
+  $('adapterNote').textContent='Enable LAN Mode on Anycubic. Enter IP, name and actual nozzle size.';return;
+ }
+ if(f.code.type==='number'){f.code.type='password';f.code.removeAttribute('step');f.code.removeAttribute('min');f.code.removeAttribute('max');f.code.value='';}
  $('p4fields').hidden=!other; $('p4serial').hidden=other;
  f.serial.required=!other; f.serial.disabled=other;
  f.code.required=!other; f.code.disabled=c; f.code.closest('label').hidden=c;
@@ -372,7 +381,7 @@ function p4Sync(){
  if(c)f.api_port.value='9999'; else if(m&&f.api_port.value==='9999')f.api_port.value='7125';
  $('p4code').textContent=m?'Moonraker API key (if required)':'LAN access code';
  $('p4hint').textContent=other?'Use a trusted isolated LAN; communication is unencrypted.':'Shown on the printer next to the Wi-Fi details';
- $('adapterNote').textContent=u?'Snapmaker U1: enter IP, optional API key. Monitoring only.':other?'Experimental monitoring only; no print or motion controls.':'Bambu models are identified from serial prefixes.';
+ $('adapterNote').textContent=u?'Snapmaker U1: enter IP, optional API key. Experimental raw G-code printing.':other?'Experimental monitoring only; no print or motion controls.':'Bambu models are identified from serial prefixes.';
 }
 $('printerAdapter').addEventListener('change',p4Sync);
 async function openAdd(){
@@ -396,8 +405,7 @@ $('grid').addEventListener('click',async e=>{
  const cb0=e.target.closest('[data-cal]');if(cb0){openCal(+cb0.dataset.cal);return;}
  const rm=e.target.closest('[data-rm]');if(rm){const p=list.find(x=>x.id==rm.dataset.rm);if(!confirm(`Remove ${p.name}? Its saved access code is deleted.`))return;
   await fetch('/api/printers/'+p.id,{method:'DELETE'});list=list.filter(x=>x.id!=p.id);render();return;}
- const cl=e.target.closest('[data-collected]');if(cl){cl.disabled=true;const r=await fetch(`/api/printers/${cl.dataset.collected}/collected`,{method:'POST'});
-  if(!r.ok){cl.disabled=false;say(await err(r));}else say('Marked as collected');return;}
+ const cl=e.target.closest('[data-collected]');if(cl){const id=Number(cl.dataset.collected);const ac=list.find(p=>Number(p.id)===id)?.adapter==='anycubic';if(ac&&!confirm('Confirm the failed print has been cleared and the bed is safe.'))return;cl.disabled=true;try{const r=await fetch(`/api/printers/${id}/collected`,{method:'POST'});if(!r.ok)throw Error(await err(r));say('Marked as collected');if(window.farmitRefreshCollection)await window.farmitRefreshCollection();}catch(e){cl.disabled=false;say('Collection status: '+e.message);}return;}
  const pb=e.target.closest('[data-print]');if(pb){openPrint(+pb.dataset.print);return;}
  const sb=e.target.closest('[data-slot]');if(sb){openFil(+sb.dataset.pid,+sb.dataset.slot);return;}
  const cb=e.target.closest('[data-ctl]');if(cb){const a=cb.dataset.ctl;if(a==='stop'&&!confirm('Stop this print? It cannot be resumed.'))return;
@@ -506,26 +514,48 @@ $('vlayer').oninput=drawV;$('vclose').onclick=()=>$('vdlg').close();
 
 /* print dialog */
 function slotsOf(p){const out=[],d=p.print,units=d.ams?.ams||[];
+ if(p.adapter==='anycubic')return (d.anycubic_slots||[]).filter(h=>(d.anycubic_box_ids||[]).length===1&&[-1,0].includes(d.anycubic_box_ids[0])&&h.box===d.anycubic_box_ids[0]&&h.present).map(h=>({slot:h.index,label:'ACE '+(h.index+1),type:h.material,brand:''}));
+ if(p.adapter==='snapmaker_u1')return (d.u1_toolheads||[]).filter(h=>h.present===true&&h.material).map(h=>({slot:h.index,label:h.label,type:h.material,brand:h.vendor||''}));
  units.forEach(u=>{const ui=parseInt(u.id)||0;(u.tray||[]).forEach(x=>{const i=parseInt(x.id)||0;if(x.tray_type&&slotPresent(d,ui*4+i)!==false)out.push({slot:ui*4+i,label:`AMS ${units.length>1?String.fromCharCode(65+ui):''}${i+1}`,type:x.tray_type,brand:p.brands?.[ui*4+i]||''});});});
  if(d.vt_tray?.tray_type&&slotPresent(d,254)!==false)out.push({slot:254,label:'External spool',type:d.vt_tray?.tray_type||'',brand:p.brands?.[254]||''});return out;}
 function openPrint(p_,fid){if(!files.length){setView('files');say('Upload a sliced file first');return;}
  $('pform').reset();$('perr').textContent='';$('pchk').innerHTML='';
  if(p_==null){const ok=list.filter(ready);if(!ok.length){say('No printer is idle right now');return;}pid=ok[0].id;}else pid=p_;
  $('pfile').innerHTML=files.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('');if(fid)$('pfile').value=fid;
- $('ptitle').textContent='Send print to '+list.find(x=>x.id===pid).name;autoSlot();$('pdlg').showModal();runCheck();}
+ $('ptitle').textContent='Send print to '+list.find(x=>x.id===pid).name;const u1mode=list.find(x=>x.id===pid)?.adapter==='snapmaker_u1';const acmode=list.find(x=>x.id===pid)?.adapter==='anycubic';$('plevel').disabled=u1mode||acmode;$('plevel').title=u1mode?'U1 uses its sliced startup; this checkbox does not override it.':'';if(acmode)$('plevel').title='Anycubic uses sliced startup / firmware defaults; no override yet.';autoSlot();$('pdlg').showModal();runCheck();}
 function autoSlot(){const p=list.find(x=>x.id===pid);
- $('pslot').innerHTML='<option value="-1">Auto (best match)</option>'+slotsOf(p).map(x=>`<option value="${x.slot}">${esc(x.label)} · ${x.type?esc(x.brand?x.brand+' ':'')+esc(x.type):'not set'}</option>`).join('');$('pslot').value='-1';}
+ $('pslot').innerHTML='<option value="-1">Auto (best match)</option>'+slotsOf(p).map(x=>`<option value="${x.slot}">${esc(x.label)} · ${x.type?esc(x.brand?x.brand+' ':'')+esc(x.type):'not set'}</option>`).join('');$('pslot').value='-1';if(p.adapter==='snapmaker_u1')$('pslot').innerHTML='<option value="-1">Auto (fixed T0–T3)</option>';}
 const slotText=(p,sl)=>sl.map(s=>{const o=p&&slotsOf(p).find(z=>z.slot===s);return o?`${o.label} (${o.brand?o.brand+' ':''}${o.type})`:'slot '+s;}).join(' + ');
 async function runCheck(){okCheck=false;sync();const fid=$('pfile').value,slot=$('pslot').value;if(!fid||slot==='')return;
- const r=await fetch(`/api/files/${fid}/check?printer=${pid}&slot=${slot}`);if(!r.ok){$('pchk').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;return;}const j=await r.json();
+ const checkPid=pid;let j;try{const r=await fetch(`/api/files/${fid}/check?printer=${checkPid}&slot=${slot}`);if(!r.ok){if(checkPid===pid)$('pchk').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;return;}j=await r.json();}catch(e){if(checkPid===pid)$('pchk').textContent='Compatibility request failed: '+e.message+'; check Farm-it backend connection.';return;}
+ if(checkPid!==pid||fid!==$('pfile').value||slot!==$('pslot').value)return;
  $('pchk').innerHTML=j.errors.map(m=>`<div class="warn">${esc(m)}</div>`).join('')+j.warnings.map(m=>`<div class="note">${esc(m)}</div>`).join('')+(j.errors.length?'':`<div class="okmsg">Matches this printer. Will use: ${esc(slotText(list.find(x=>x.id===pid),j.slots))}</div>`);
  okCheck=!j.errors.length;sync();}
-const sync=()=>$('pgo').disabled=!(okCheck&&$('pclear').checked);
+const sync=()=>$('pgo').disabled=!!window.farmitAnycubicSendBusy||!(okCheck&&$('pclear').checked);
 $('pfile').onchange=()=>{autoSlot();runCheck();};$('pslot').onchange=runCheck;$('pclear').onchange=sync;$('pcancel').onclick=()=>$('pdlg').close();
 $('pform').onsubmit=async e=>{e.preventDefault();const b=$('pgo');b.disabled=true;b.textContent='Uploading…';$('perr').textContent='';
  const fd=new FormData();fd.set('file_id',$('pfile').value);fd.set('slot',$('pslot').value);fd.set('bed_leveling',$('plevel').checked);fd.set('confirm_clear',$('pclear').checked);
- try{const r=await fetch(`/api/printers/${pid}/print`,{method:'POST',body:fd});if(!r.ok){$('perr').textContent=await err(r);return;}
-  const j=await r.json();$('pdlg').close();say('Print started: '+j.file);}catch{$('perr').textContent='Cannot reach the Bambu Farm server.';}finally{b.textContent='Upload and start';sync();}};
+ const target=pid,ac=list.find(x=>x.id===target)?.adapter==='anycubic';
+ if(ac){if(window.farmitAnycubicSendBusy)return;window.farmitAnycubicSendBusy=true;for(const id of ['pcancel','pfile','pslot','pclear'])$(id).disabled=true;b.textContent='Uploading / verifying start…';}
+ try{
+  if(ac){
+   const fileId=Number(fd.get('file_id')),slot=Number(fd.get('slot'));
+   const r=await fetch(`/api/files/${fileId}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets:[{printer:target,slot}],mode:'print',bed_leveling:$('plevel').checked,confirm_clear:$('pclear').checked,stagger:0,wait_heat:false})});
+   if(!r.ok)throw Error('HTTP '+r.status+': '+await err(r));const queued=await r.json();if(!queued.job)throw Error('Server returned no job ID.');
+   const end=Date.now()+600000;let errors=0,done=false;
+   while(Date.now()<end){await new Promise(resolve=>setTimeout(resolve,900));let j;
+    try{const q=await fetch(`/api/jobs/${encodeURIComponent(queued.job)}`,{cache:'no-store'});if(!q.ok)throw Error('HTTP '+q.status);j=await q.json();errors=0;}catch(e){if(++errors<4)continue;throw Error('Lost job status for '+queued.job+': '+e.message);}
+    const row=j.rows?.find(x=>Number(x.printer)===Number(target));if(!row)throw Error('Job '+queued.job+' has no printer result.');
+    b.textContent=row.state==='uploading'?'Uploading '+(row.progress??0)+'%':row.state==='uploaded'?'Verifying native start…':row.message||'Checking print status…';
+    if(j.done){if(row.state!=='started')throw Error(row.message||'Printer start unconfirmed.');done=true;break;}
+   }
+   if(!done)throw Error('Job '+queued.job+' still unconfirmed; inspect the printer and server.');
+   $('pdlg').close();say('Anycubic print start verified (preparing or printing).');
+  }else{const r=await fetch(`/api/printers/${target}/print`,{method:'POST',body:fd});if(!r.ok){$('perr').textContent=await err(r);return;}const j=await r.json();$('pdlg').close();say('Print started: '+j.file);}
+ }
+ catch(e){$('perr').textContent=ac?'Anycubic Send Print: '+e.message+' Inspect the printer and backend before retrying.':'Cannot reach the Bambu Farm server.';}
+ finally{if(ac){window.farmitAnycubicSendBusy=false;for(const id of ['pcancel','pfile','pslot','pclear'])$(id).disabled=false;okCheck=false;$('pclear').checked=false;}b.textContent='Upload and start';sync();}};
+ $('pdlg').addEventListener('cancel',e=>{if(window.farmitAnycubicSendBusy)e.preventDefault();});
 
 function connect(){const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
  ws.onopen=()=>{$('live').textContent='Live'};ws.onmessage=e=>{list=JSON.parse(e.data);render();};
@@ -633,7 +663,7 @@ amDialog.innerHTML=`<form id="amform"><h2 id="amtitle">Filament management</h2>
 <div id="amresult" aria-live="polite"></div><div class="btns"><button type="button" class="btn" id="amclose">Close</button><button class="btn primary" id="amgo" type="submit">Start</button></div></form>`;
 document.body.append(amDialog);
 let amId=null, amRunning=false;
-const amEligible=p=>p.adapter!=='snapmaker_u1'&&!p.filament_hold&&!p.calibration_hold&&(p.adapter==='creality'?p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&!!p.creality_feed_slots?.length:p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&['P1S','P1P'].includes(p.model_short)&&(p.print.ams?.ams||[]).length>0);
+const amEligible=p=>p.adapter!=='anycubic'&&p.adapter!=='snapmaker_u1'&&!p.filament_hold&&!p.calibration_hold&&(p.adapter==='creality'?p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&!!p.creality_feed_slots?.length:p.online&&['IDLE','FINISH'].includes(p.print.gcode_state)&&['P1S','P1P'].includes(p.model_short)&&(p.print.ams?.ams||[]).length>0);
 const amSlots=p=>p.adapter==='creality'?(p.creality_feed_slots||[]).map(x=>({slot:x.key,label:x.label,type:x.material})):slotsOf(p).filter(s=>s.slot>=0&&s.slot<16&&slotPresent(p.print,s.slot)===true);
 function amDraw(){
  const load=$('amaction').value==='load',tag=$('amtag').value;
@@ -687,14 +717,15 @@ render();loadFiles();connect();
 </script>
 <link rel="stylesheet" href="/static/farmit-environment.css?v=02115">
 <script src="/static/farmit-environment.js?v=02115"></script>
-<script src="/static/farmit-ui.js?v=02115"></script>
+<script src="/static/farmit-anycubic.js?v=02136"></script>
+<script src="/static/farmit-ui.js?v=02130"></script>
 <script src="/static/farmit-rename.js"></script>
-<script src="/static/farmit-operations.js"></script>
+<script src="/static/farmit-operations.js?v=02131"></script>
 <script src="/static/farmit-creality.js?v=023"></script>
 <script src="/static/farmit-filament.js?v=022"></script>
 <script src="/static/farmit-parity-test.js?v=023"></script>
 <script src="/static/farmit-unified-print.js?v=027"></script>
-<script src="/static/farmit-group-collect.js?v=0210"></script>
+<script src="/static/farmit-group-collect.js?v=02131"></script>
 <!-- FARMIT LIST POLISH START -->
 <link rel="stylesheet" href="/static/farmit-list-polish.css?v=02112">
 <script src="/static/farmit-list-polish.js?v=02112"></script>

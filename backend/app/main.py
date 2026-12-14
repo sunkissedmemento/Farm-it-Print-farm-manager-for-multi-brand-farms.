@@ -9,6 +9,9 @@ from . import config, gcode
 from .printers import creality_calibration as cc
 from .printers import creality_feed as cf
 from .printers.snapmaker import validate_ip as validate_u1_ip
+from .printers import u1_dispatch
+from .printers import anycubic_dispatch
+from .printers.anycubic import discover as anycubic_discover
 from .printer import FIL, Printer
 from .printers import ADAPTERS, CATALOG, PrinterAdapter, create_adapter
 
@@ -49,6 +52,7 @@ def clean_tags(raw) -> list:
         if t and t.lower() not in seen: seen.add(t.lower()); out.append(t)
     return out[:10]
 acked: set[int] = set()  # printers whose FAILED state an operator has cleared (in memory; resets on restart)
+anycubic_failed_collected = {}
 
 
 def startable(pid: int, state) -> bool:
@@ -61,8 +65,9 @@ def startable(pid: int, state) -> bool:
 def snap(p):
     s = p.snapshot(); s["brands"] = brands.get(p.id, {})
     if s["online"] and s["print"].get("gcode_state") != "FAILED": acked.discard(p.id)  # new job/state: ack no longer applies
-    if s["online"] and s["print"].get("gcode_state") != "FINISH": finished_collected.pop(p.id, None)
-    s["acked"] = p.id in acked; s["tags"] = ptags.get(p.id, [])
+    # Anycubic uses a per-completion key; transient snapshots must not erase its acknowledgement.
+    if s.get("adapter") != "anycubic" and s["online"] and s["print"].get("gcode_state") != "FINISH": finished_collected.pop(p.id, None)
+    s["acked"] = (s["print"].get("gcode_state")=="FAILED" and bool(s["print"].get("anycubic_collection_key")) and anycubic_failed_collected.get(p.id)==finish_key(s["print"])) if s.get("adapter")=="anycubic" else p.id in acked; s["tags"] = ptags.get(p.id, [])
     attach_creality_local(s)
     cc.attach(s)
     pending, completed = cc.observe(p,s)
@@ -76,7 +81,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.11.5-alpha'
+    s['farmit_version'] = '0.2.14-alpha'
     return s
 
 
@@ -190,6 +195,16 @@ def add_printer(b: NewPrinter):
         serial = 'creality-'+b.ip
         b.api_port = 9999
         b.code = ''
+    elif b.adapter == 'anycubic':
+        if db.execute("SELECT 1 FROM printers WHERE ip=?", (b.ip,)).fetchone(): raise HTTPException(409, 'A printer at this IP is already added')
+        try:
+            nozzle=float(b.code)
+            if nozzle not in (0.2,0.25,0.3,0.4,0.5,0.6,0.8,1.0): raise ValueError('Enter actual installed nozzle diameter in mm.')
+            identity=anycubic_discover(b.ip)
+        except ValueError as e: raise HTTPException(400, str(e)) from e
+        except Exception as e: raise HTTPException(502, 'Anycubic discovery failed; check LAN mode and IP.') from e
+        vendor='Anycubic'; model=str(identity.get('modelName') or 'Unknown model')[:80]
+        serial='anycubic-'+str(identity.get('cn') or b.ip); b.api_port=18910; b.code=str(nozzle)
     elif b.adapter == 'snapmaker_u1':
         try: validate_u1_ip(b.ip)
         except ValueError as exc: raise HTTPException(400, str(exc))
@@ -409,6 +424,26 @@ def raw_report(pid: int):
 @app.post("/api/printers/{pid}/control/{action}")
 def control(pid: int, action: str):
     if action not in ("pause", "resume", "stop"): raise HTTPException(400, "Unknown action")
+    if get_printer(pid).snapshot().get("adapter") == "anycubic":
+        p=get_printer(pid)
+        if not p.job_lock.acquire(False): raise HTTPException(409, 'Printer handling another operation')
+        try:
+            return p.control_native(action)
+        except ValueError as e: raise HTTPException(409,str(e)) from e
+        except TimeoutError as e: raise HTTPException(504,str(e)) from e
+        except Exception as e:
+            print('[Anycubic control] transport error: '+type(e).__name__,flush=True)
+            raise HTTPException(502,'Anycubic control transport failed ('+type(e).__name__+'); inspect printer.') from e
+        finally:p.job_lock.release()
+    if get_printer(pid).snapshot().get("adapter") == "snapmaker_u1":
+        p = get_printer(pid)
+        if not p.job_lock.acquire(False): raise HTTPException(409, "Printer handling another operation")
+        try:
+            p.control_u1(action)
+            return {"ok": True}
+        except ValueError as e: raise HTTPException(409, str(e)) from e
+        except Exception as e: raise HTTPException(502, "U1 control outcome uncertain; check printer") from e
+        finally: p.job_lock.release()
     if get_printer(pid).snapshot().get("adapter") != "bambu_lan": raise HTTPException(409, "Monitoring-only adapter.")
     if not get_printer(pid).publish({"print": {"sequence_id": "30", "command": action, "param": ""}}):
         raise HTTPException(502, "Command could not be sent.")
@@ -424,7 +459,10 @@ def collected(pid: int):
         s = snap(p)
         if not s["online"] or s.get('calibration_hold') or s.get('filament_hold'): raise HTTPException(409, "Printer offline or maintenance pending")
         if s["print"].get("gcode_state") != "FAILED" or cc.bambu_calibration(s['print']): raise HTTPException(409, "No failed production print to clear")
-        acked.add(pid)
+        if s.get("adapter")=="anycubic":
+            if not s["print"].get("anycubic_collection_key") or s["print"].get("anycubic_machine_free") is not True: raise HTTPException(409, "Wait for a fresh idle Anycubic terminal job report.")
+            anycubic_failed_collected[pid]=finish_key(s["print"])
+        else: acked.add(pid)
         return {"ok": True}
     finally: p.job_lock.release()
 
@@ -434,7 +472,7 @@ def collected_all():
     n = 0
     for p in printers.values():
         s = snap(p)
-        if s["online"] and s["print"].get("gcode_state") == "FAILED" and p.id not in acked:
+        if s["online"] and s["print"].get("gcode_state") == "FAILED" and not s.get("acked"):
             try: collected(p.id); n += 1
             except HTTPException: pass
     return {"ok": True, "cleared": n}
@@ -570,7 +608,10 @@ def file_layers(fid: int):
 
 @app.get("/api/files/{fid}/check")
 def file_check(fid: int, printer: int, slot: int):
-    return gcode.check(json.loads(get_file(fid)["meta"]), snap(get_printer(printer)), slot)
+    f=get_file(fid); s=snap(get_printer(printer))
+    if s.get("adapter") == "anycubic": return anycubic_dispatch.check(fpath(f), json.loads(f["meta"]), s, slot)
+    if s.get("adapter") == "snapmaker_u1": return u1_dispatch.check(fpath(f), json.loads(f["meta"]), s, slot)
+    return gcode.check(json.loads(f["meta"]), s, slot)
 
 
 def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True, on_progress=None) -> str:
@@ -587,6 +628,14 @@ def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, star
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
     if s.get("filament_hold"): raise HTTPException(409, "Verify filament operation first")
     if s.get("calibration_hold"): raise HTTPException(409, "Calibration in progress or unverified")
+    if s.get("adapter") == "anycubic":
+        result=anycubic_dispatch.dispatch(p,fpath(f),meta,snap,slot,upload,start,on_progress,bed_leveling)
+        if start: finished_collected.pop(pid,None)
+        return result
+    if s.get("adapter") == "snapmaker_u1":
+        result = u1_dispatch.dispatch(p, fpath(f), meta, snap, slot, upload, start, on_progress, bed_leveling=bed_leveling)
+        if start: finished_collected.pop(pid, None)
+        return result
     if s.get("adapter") == "creality":
         from .printers.creality_dispatch import dispatch
         if slot != -1: raise HTTPException(400, "Creality uses automatic filament selection.")
@@ -659,6 +708,13 @@ def qualify(fid: int):
     meta = json.loads(get_file(fid)["meta"]); out = []
     for p in printers.values():
         s = snap(p); d = s["print"]
+        if s.get("adapter") == "anycubic":
+            if anycubic_dispatch.norm(meta.get('model')) == anycubic_dispatch.norm(s.get('model')):
+                out.append(anycubic_dispatch.row_for(fpath(get_file(fid)),meta,s))
+            continue
+        if s.get("adapter") == "snapmaker_u1":
+            out.append(u1_dispatch.row_for(fpath(get_file(fid)), meta, s))
+            continue
         # Farm-it v0.2.4.1 Creality qualification
         if s.get("adapter") == "creality":
             from .printers.batch_visibility import row_for
@@ -780,7 +836,7 @@ def _run_job(job: dict, f, b: ManyIn):
                     for left in range(b.stagger, 0, -1):
                         setrow(t.printer, "waiting", f"Starting in {left}s", int((b.stagger - left) * 100 / b.stagger)); time.sleep(1)
             try:
-                creality = get_printer(t.printer).snapshot().get("adapter") == "creality"
+                creality = get_printer(t.printer).snapshot().get("adapter") in ("creality", "snapmaker_u1", "anycubic")
                 _start(t.printer, f, t.slot, b.bed_leveling, upload=False, start=True)
                 if creality:
                     # Native adapter has already confirmed fresh status and unique filename.
@@ -795,8 +851,8 @@ def _run_job(job: dict, f, b: ManyIn):
                            + (f" The printer reports: {codes}." if codes else ""))
             except Exception as e:
                 fail(t.printer, e)
-                if get_printer(t.printer).snapshot().get("adapter") == "creality" and isinstance(e, HTTPException) and e.status_code in (502,504):
-                    stop = "Stopped after uncertain Creality dispatch. Inspect previous printer before continuing."
+                if get_printer(t.printer).snapshot().get("adapter") in ("creality", "snapmaker_u1", "anycubic") and isinstance(e, HTTPException) and e.status_code in (502,504):
+                    stop = "Stopped after uncertain printer dispatch. Inspect previous printer before continuing."
     finally:
         job["done"] = True
 
@@ -867,6 +923,8 @@ def manual_ams_many(b: ManualAMSIn):
     targets = list({t.printer: t for t in b.targets}.values())
     for t in targets:
         p = get_printer(t.printer)
+        if p.snapshot().get('adapter') == 'anycubic': raise HTTPException(409, 'Use native Anycubic ACE controls')
+        if p.snapshot().get('adapter') == 'snapmaker_u1': raise HTTPException(409, "U1 load/unload not enabled in this release")
         if p.snapshot().get('adapter') == 'creality':
             try: cf.target(snap(p), b.action, t.slot)
             except ValueError as e: raise HTTPException(409, str(e))
@@ -922,7 +980,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.11.5-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.14-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):
@@ -970,6 +1028,7 @@ def rename_printer_display(pid: int, b: RenameIn):
 finished_collected = {}
 
 def finish_key(d):
+    if d.get("anycubic_collection_key"): return ("anycubic", d["anycubic_collection_key"])
     return (d.get("subtask_name"), d.get("gcode_file"), d.get("task_id"), d.get("subtask_id"))
 
 def awaiting_collection(p, s=None):
@@ -985,6 +1044,12 @@ def collect_finished(pid: int, b: dict):
     if not p.job_lock.acquire(blocking=False): raise HTTPException(409, "Printer is busy.")
     try:
         s = p.snapshot()
+        if s.get('adapter') == 'anycubic':
+            d=s['print']
+            if not s.get('online') or d.get('anycubic_machine_free') is not True or not d.get('anycubic_collection_key'):
+                raise HTTPException(409, 'Wait for a fresh idle Anycubic terminal job report.')
+            if d.get('gcode_state') == 'FINISH' and d.get('anycubic_collection_key') and finished_collected.get(pid) == finish_key(d):
+                return {'ok':True,'already_collected':True}
         if not awaiting_collection(p, s): raise HTTPException(409, "No finished print awaiting collection.")
         finished_collected[pid] = finish_key(s["print"])
         return {"ok": True}
@@ -1007,5 +1072,8 @@ install_experimental_routes(app, get_printer, get_file, fpath, snap)
 
 from .printers.environment_controls import install as install_environment
 install_environment(app, get_printer, snap)
+
+from .printers.anycubic_operations import install as install_anycubic
+install_anycubic(app,get_printer,snap)
 
 app.mount("/static", StaticFiles(directory=config.FRONTEND_DIR), name="static")
