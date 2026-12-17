@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30
 paho-mqtt>=2.0
 python-multipart>=0.0.9
 websockets>=15,<17
+zeroconf>=0.132,<1

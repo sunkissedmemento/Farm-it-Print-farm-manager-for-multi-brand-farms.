@@ -190,7 +190,7 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <div class="tagrow" id="esug"></div>
 <p class="err" id="eerr" role="alert"></p>
 <div class="acts"><button type="button" class="btn" id="ecancel">Cancel</button><button class="btn primary" id="esave">Save</button></div></form></dialog>
-<dialog id="gcdlg" class="wide"><form id="gcform" method="dialog"><h2 class="t">Calibrate several printers</h2><p class="sub" id="calBuild">Calibration UI v0.2.10-alpha</p>
+<dialog id="gcdlg" class="wide"><form id="gcform" method="dialog"><h2 class="t">Calibrate several printers</h2><p class="sub" id="calBuild">Calibration UI v0.2.15.9-alpha</p>
 <p>Printers start with a configurable delay. This does not guarantee non-overlapping power draw. Quick select:</p>
 <div class="tagrow"><button type="button" class="tag" id="gcall">All ready</button><button type="button" class="tag" id="gcnone">None</button><span id="gctags" class="tagrow" style="margin:0"></span></div>
 <div class="farm-select-card"><div class="farm-select-toolbar"><input type="search" id="gcsearch" placeholder="Search printers" aria-label="Search printers"><select id="gcsort" aria-label="Sort printers"><option value="name">Name A–Z</option><option value="model">Model</option><option value="availability">Availability</option></select></div><div id="gclist" style="max-height:320px;overflow:auto"></div><p id="gccount" class="sub" aria-live="polite"></p></div>
@@ -591,7 +591,7 @@ $('eform').onsubmit=async e=>{e.preventDefault();$('esave').disabled=true;$('eer
   if(!r.ok){$('eerr').textContent=await err(r);return;}
   $('edlg').close();if(ekind==='f')await loadFiles();else{const p=list.find(x=>x.id===eid);if(p)p.tags=(await r.json()).tags;render();}
  }catch{$('eerr').textContent='Cannot reach the Bambu Farm server.';}finally{$('esave').disabled=false;}};
-function openCal(id){const p=list.find(x=>x.id===id);if(!p||calReason(p)){say(p?calReason(p):'Printer not found');return;}calpid=id;$('cform').reset();const mask=p.adapter==='creality'?(p.calibration_mask||0):14;for(const [id,bit] of [['cbed',2],['cvib',4],['cmot',8]]){$(id).disabled=!(mask&bit);$(id).checked=!!(mask&bit);}$('cerr').textContent=p.calibration_experimental?'Experimental native bed leveling: verify the correct printer, clear its bed, and remain beside it. Farm-it monitors completion.':'';
+function openCal(id){const p=list.find(x=>x.id===id);if(!p||calReason(p)){say(p?calReason(p):'Printer not found');return;}calpid=id;$('cform').reset();const mask=['creality','snapmaker_u1'].includes(p.adapter)?(p.calibration_mask||0):14;for(const [id,bit] of [['cbed',2],['cvib',4],['cmot',8]]){$(id).disabled=!(mask&bit);$(id).checked=!!(mask&bit);}$('cerr').textContent=p.calibration_experimental?'Experimental native bed leveling: verify the correct printer, clear its bed, and remain beside it. Farm-it monitors completion.':'';
  $('ctitle').textContent='Calibrate '+list.find(x=>x.id===id).name;$('ccgo').disabled=true;$('cdlg').showModal();}
 const calSync=()=>{$('ccgo').disabled=!$('cclear').checked||!($('cbed').checked||$('cvib').checked||$('cmot').checked);};
 ['cbed','cvib','cmot','cclear'].forEach(id=>$(id).onchange=calSync);$('ccancel').onclick=()=>$('cdlg').close();
@@ -616,7 +616,7 @@ function calReason(p){
  if(!['IDLE','FINISH','FAILED'].includes(state))return 'Not ready: '+(state||'Unknown');
  return '';
 }
-function groupCalReason(p){if(Object.prototype.hasOwnProperty.call(p,'group_calibration_unavailable_reason'))return p.group_calibration_unavailable_reason||'';return calReason(p)||(p.calibration_experimental&&String(p.model_short||'').trim().toLowerCase()!=='k2'?'Native group calibration not verified for this model':'');}
+function groupCalReason(p){if(Object.prototype.hasOwnProperty.call(p,'group_calibration_unavailable_reason'))return p.group_calibration_unavailable_reason||'';return calReason(p);}
 function gcRender(){
  const eligible=new Set(list.filter(p=>!groupCalReason(p)).map(p=>p.id));
  gcSel=new Set([...gcSel].filter(id=>eligible.has(id)));
@@ -628,12 +628,12 @@ function gcRender(){
  $('gccount').textContent=rows.length+' of '+list.length+' printers displayed';gcSync();
 }
 function gcSync(){const n=gcSel.size;
- const mask=[...gcSel].reduce((m,id)=>{const p=list.find(x=>x.id===id);return m&(p?.adapter==='creality'?(p.calibration_mask||0):14);},14);
+ const mask=[...gcSel].reduce((m,id)=>{const p=list.find(x=>x.id===id);return m|(!p||groupCalReason(p)?0:['creality','snapmaker_u1'].includes(p.adapter)?(p.calibration_mask||0):p.adapter==='bambu_lan'?14:0);},0);
  for(const [id,bit] of [['gcbed',2],['gcvib',4],['gcmot',8]]){const el=$(id),was=el.disabled;el.disabled=!(mask&bit)||gcRunning;if(!(mask&bit))el.checked=false;else if(was&&!gcRunning)el.checked=true;}
  $('gcgo').disabled=gcRunning||!n||!$('gcclear').checked||!($('gcbed').checked||$('gcvib').checked||$('gcmot').checked);
  $('gcgo').textContent=n?`Calibrate ${n} printer${n>1?'s':''}`:'Calibrate';
 }
-function openGroupCal(){if(gcRunning)return;fetch('/api/version',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(v=>{const el=$('calBuild');if(el)el.textContent='Calibration UI v0.2.10-alpha | Server '+(v?.version||'older / unknown - restart Farm-it');}).catch(()=>{});gcSel=new Set(list.filter(p=>!groupCalReason(p)).map(p=>p.id));$('gcsearch').value='';for(const id of ['gcbed','gcvib','gcmot'])$(id).checked=true;$('gcclear').checked=false;$('gcres').innerHTML='';$('gcerr').textContent='';gcRender();$('gcdlg').showModal();}
+function openGroupCal(){if(gcRunning)return;fetch('/api/version',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(v=>{const el=$('calBuild');if(el)el.textContent='Calibration UI v0.2.15.9-alpha | Server '+(v?.version||'older / unknown - restart Farm-it');}).catch(()=>{});gcSel=new Set(list.filter(p=>!groupCalReason(p)).map(p=>p.id));$('gcsearch').value='';for(const id of ['gcbed','gcvib','gcmot'])$(id).checked=true;$('gcclear').checked=false;$('gcres').innerHTML='';$('gcerr').textContent='';gcRender();$('gcdlg').showModal();}
 $('calmany').onclick=()=>{if(!list.length){say('Add a printer first');return;}openGroupCal();};
 $('gclist').onchange=e=>{const c=e.target.closest('[data-gp]');if(c&&!gcRunning){if(c.checked)gcSel.add(+c.dataset.gp);else gcSel.delete(+c.dataset.gp);gcSync();}};
 $('gcsearch').oninput=gcRender;$('gcsort').onchange=gcRender;
@@ -737,4 +737,5 @@ render();loadFiles();connect();
 <!-- FARMIT CAMERA WALL 0215 -->
 <link rel="stylesheet" href="/static/farmit-camera-wall.css?v=021541">
 <script src="/static/farmit-camera-wall.js?v=02155"></script>
+<script src="/static/farmit-network.js?v=02156"></script>
 </body></html>

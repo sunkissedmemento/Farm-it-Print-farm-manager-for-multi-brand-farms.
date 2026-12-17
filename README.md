@@ -10,7 +10,7 @@
 
 **Farm-it** is a local-first 3D print farm management platform designed to bring printers from different manufacturers into a single web dashboard. The goal is to simplify machine monitoring, print job distribution, filament management, and production workflows without switching between brand-specific applications.
 
-> **Development status:** **v0.2.15.5-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.3.0-alpha is a separate experimental preview, not the current backend version.
+> **Development status:** **v0.2.15.10-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.3.0-alpha is a separate experimental preview, not the current backend version.
 
 ## Latest release — v0.2.15.5-alpha
 
@@ -370,3 +370,53 @@ Every subsequent patch must include an updated application version, README relea
 
 **Current backend version:** v0.2.15.5-alpha  
 **Status:** Active development / experimental alpha
+
+## v0.2.15.6-alpha — Local Network Access
+
+- Optional mDNS advertisement of `farmit.local` using Zeroconf.
+- Dashboard LAN URL, copy control and direct IP fallback.
+- Existing localhost access and printer adapters unchanged.
+- Install the updated backend requirements and restart Farm-it.
+- Use `http://farmit.local:8080` (or the configured port) on mDNS-capable clients on the same LAN. If resolution fails, use the dashboard IP URL.
+- Allow TCP 8080 (or configured port) and UDP 5353 on trusted private networks only. No application authentication is added.
+- Hostname advertisement is best effort; client resolution, firewall and physical LAN testing remain unverified. Restart after host IP changes.
+
+## v0.2.15.7-alpha — Mixed-brand group calibration eligibility
+
+- Removes the K2-only restriction on recognized Creality native bed-leveling candidates, including eligible Ender-3 V4 printers. Experimental native commands still require supervision and firmware validation.
+- Group selection enables the union of available calibration routines; the server intersects the selected options with each printer's capability mask. Unsupported routines are reported per printer rather than blocking other eligible printers.
+- Existing collection-independent calibration, staggered dispatch, and verified completion holds are retained. No release on idle alone.
+- Snapmaker U1 standalone calibration remains disabled pending verification of the complete native startup and completion sequence. Multi-toolhead offset routines requiring physical intervention are excluded.
+- Anycubic standalone calibration remains unavailable; pre-print preferences are unchanged.
+- LAN access, Camera Wall and printer dispatch remain unchanged.
+- Hardware validation pending.
+
+## v0.2.15.8-alpha — U1 calibration diagnostics (read-only)
+
+- Adds a read-only endpoint for installed U1 firmware calibration commands, machine state, mesh progress and resonance status when exposed.
+- Retains v0.2.15.7 group calibration and existing LAN access. No motion commands, firmware modifications or automatic confirmation bypasses are added.
+- Standalone U1 calibration remains disabled pending native startup sequence and completion verification. Multi-toolhead offset routines requiring manual cleaning or plate removal remain excluded.
+- Physical hardware validation pending.
+
+## v0.2.15.9-alpha — Experimental U1 automatic bed leveling
+
+- Adds capability-checked U1 individual and mixed-group heated bed leveling using G28 and AUTO_BED_MESH_CALIBRATE, followed by bed heater shutdown on normal command completion.
+- Requires native U1 identity, exposed commands, mesh progress telemetry and idle state.
+- Requires fresh probing activity and completed mesh telemetry plus successful command response before releasing the persistent hold. Uncertain outcomes require local inspection and recovery; no retries.
+- No multi-toolhead offset, vibration, flow or manual calibration routines are dispatched by this U1 patch.
+- Retains LAN access and previous group calibration changes. Experimental; supervised hardware validation required.
+
+## v0.2.15.9.1-alpha — U1 calibration capability hotfix
+
+- Corrects the false requirement for standard G28 to appear in Klipper extended G-code help.
+- Requires the native U1 identity, AUTO_BED_MESH_CALIBRATE macro and mesh progress telemetry.
+- Displays the specific missing capability when calibration is unavailable.
+- Retains actual G28 homing, clear-bed confirmation, idle checks, persistent calibration holds and fresh completion verification.
+- No toolhead offset calibration or physical confirmation bypass. No new dependencies.
+- Experimental: supervised hardware test required; macro execution and homing are not proven by command discovery.
+
+## v0.2.15.10-alpha — Supervised U1 four-toolhead maintenance
+
+- Adds /u1-offset/{printer_id}, a supervised native T0–T3 calibration workflow with persistent maintenance reservation and fresh idle/heater checks before operator-confirmed release.
+- Retains automatic bed leveling and existing mixed-brand group calibration; does not dispatch offset macros or bypass native preparation.
+- No firmware changes or extra dependencies. Hardware and full application integration remain untested.

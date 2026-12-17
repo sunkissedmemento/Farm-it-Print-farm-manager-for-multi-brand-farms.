@@ -13,7 +13,7 @@ NETWORKS = tuple(ipaddress.ip_network(x) for x in ('10.0.0.0/8','172.16.0.0/12',
 HEADS = ('extruder','extruder1','extruder2','extruder3')
 SENSORS = tuple(f'filament_motion_sensor e{i}_filament' for i in range(4))
 REQUIRED = {'webhooks','print_stats','virtual_sdcard'}
-OPTIONAL = set(HEADS + SENSORS + ('heater_bed','toolhead','configfile','filament_detect','print_task_config','machine_state_manager','fan'))
+OPTIONAL = set(HEADS + SENSORS + ('heater_bed','toolhead','configfile','filament_detect','print_task_config','machine_state_manager','fan','bed_mesh'))
 
 def validate_ip(ip):
     addr = ipaddress.IPv4Address(ip)
@@ -100,6 +100,13 @@ class SnapmakerU1Adapter(MoonrakerAdapter):
         if not REQUIRED<=objects: raise ValueError('Required status objects unavailable')
         query='&'.join(quote(k,safe='') for k in sorted(REQUIRED|(OPTIONAL&objects)))
         status=self._get('/printer/objects/query?'+query)['status']
+        if time.monotonic() - getattr(self, 'u1_cal_checked', -1000) > 60:
+            try:
+                commands = self._get('/printer/gcode/help')
+                with self.lock: self.u1_cal_commands = set(commands) if isinstance(commands, dict) else set()
+            except Exception:
+                with self.lock: self.u1_cal_commands = set()
+            self.u1_cal_checked = time.monotonic()
         data=normalize_u1(status)
         with self.lock:
             self.raw=status; self.data=data; self.identity=ident; self.last=time.monotonic(); self.error=''

@@ -6,7 +6,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from . import config, gcode
+from .network_access import network_access
 from .printers import creality_calibration as cc
+from .printers import u1_calibration as uc
 from .printers import creality_feed as cf
 from .printers.snapmaker import validate_ip as validate_u1_ip
 from .printers import u1_dispatch
@@ -72,6 +74,8 @@ def snap(p):
     cc.attach(s)
     pending, completed = cc.observe(p,s)
     s['calibration_hold'] = pending
+    uc.attach(p, s)
+    pending = s['calibration_hold']
     s['filament_hold'] = cf.held(p.ip)
     s['creality_feed_slots'] = cf.slots(s)
     if completed and s['print'].get('gcode_state') == 'FINISH':
@@ -81,7 +85,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.15.5-alpha'
+    s['farmit_version'] = '0.2.15.10-alpha'
     return s
 
 
@@ -127,12 +131,20 @@ async def lifespan(app):
     for row in db.execute("SELECT * FROM printers"):
         p = create_adapter(row); printers[p.id] = p; p.start()
     task = asyncio.create_task(broadcaster())
-    yield
+    await asyncio.to_thread(network_access.start)
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(network_access.stop)
     camera_pool.close()
     task.cancel()
     for p in printers.values(): p.stop()
 
 app = FastAPI(title="Farm-it", lifespan=lifespan)
+
+@app.get("/api/network-access")
+def network_status():
+    return network_access.status()
 
 
 def get_printer(pid):
@@ -276,13 +288,12 @@ def calibration_reason(s):
 def group_calibration_reason(s):
     reason = calibration_reason(s)
     if reason: return reason
-    if s.get("calibration_experimental") and str(s.get("model_short", "")).strip().lower() != "k2":
-        return "Native group calibration not verified for this model"
     return None
 
 
 def _calib_one(pid: int, option: int):
     p = get_printer(pid)
+    transferred = False
     if not p.job_lock.acquire(blocking=False): raise HTTPException(409, "The printer is busy with another request.")
     try:
         state = snap(p)
@@ -293,12 +304,18 @@ def _calib_one(pid: int, option: int):
             except ValueError as e: raise HTTPException(409, str(e)) from e
             except Exception as e: raise HTTPException(502, "Calibration outcome uncertain; inspect printer before clearing hold.") from e
             return
+        if state.get("adapter") == "snapmaker_u1":
+            try: uc.start(p, state, option)
+            except ValueError as e: raise HTTPException(409, str(e)) from e
+            except Exception as e: raise HTTPException(502, "U1 calibration outcome uncertain; inspect printer") from e
+            transferred = True
+            return
         if state.get("adapter", "bambu_lan") != "bambu_lan": raise HTTPException(409, "Unsupported calibration adapter")
         cc.reserve(p.ip, state)
         if not p.publish({"print": {"sequence_id": "50", "command": "calibration", "option": option}}):
             raise HTTPException(502, "Command could not be sent.")
     finally:
-        p.job_lock.release()
+        if not transferred: p.job_lock.release()
 
 
 def _option(b) -> int:
@@ -320,6 +337,13 @@ class CalibManyIn(CalibIn):
     stagger: int = Field(10, ge=0, le=600)  # seconds between printers
 
 
+def group_calibration_mask(state):
+    if group_calibration_reason(state): return 0
+    if state.get("adapter") in ("creality", "snapmaker_u1"): return state.get("calibration_mask", 0) & 6
+    if state.get("adapter", "bambu_lan") == "bambu_lan": return 14
+    return 0
+
+
 def _run_calib_job(job: dict, ids: list, option: int, stagger: int):
     rows = job["rows"]
     try:
@@ -328,7 +352,15 @@ def _run_calib_job(job: dict, ids: list, option: int, stagger: int):
                 for left in range(stagger, 0, -1):
                     rows[pid].update(state="waiting", message=f"Starting in {left}s"); time.sleep(1)
             try:
-                _calib_one(pid, option); rows[pid].update(state="started", message="Calibration command sent")
+                state = snap(get_printer(pid))
+                allowed = group_calibration_mask(state)
+                selected = option & allowed
+                if not selected:
+                    rows[pid].update(state="failed", message=group_calibration_reason(state) or "No requested calibration supported")
+                    continue
+                _calib_one(pid, selected)
+                skipped = option & ~selected
+                rows[pid].update(state="started", message="Calibration command sent" + ("; unsupported options skipped" if skipped else ""))
             except HTTPException as e:
                 rows[pid].update(state="failed", message=str(e.detail))
             except Exception as e:
@@ -342,11 +374,9 @@ def calibrate_many(b: CalibManyIn):
     """Calibrate several printers, one after another with a delay (spreads out the power draw)."""
     if not b.confirm_clear: raise HTTPException(400, "Confirm you are at the printers and every bed is clear.")
     option = _option(b); ids = list(dict.fromkeys(b.printers))
-    for i in ids:
-        state = snap(get_printer(i))
-        reason = group_calibration_reason(state)
-        if reason: raise HTTPException(409, state["name"] + ": " + reason)
-        if state.get("adapter") == "creality" and option & ~state.get("calibration_mask", 0): raise HTTPException(409, state["name"] + ": selected calibration unsupported")
+    for i in ids: get_printer(i)
+    if not any(option & group_calibration_mask(snap(get_printer(i))) for i in ids):
+        raise HTTPException(409, "None of the selected printers supports the requested calibration")
     jid = uuid.uuid4().hex[:10]
     jobs[jid] = {"rows": {i: {"printer": i, "state": "queued", "message": "Queued"} for i in ids}, "done": False}
     for old in list(jobs)[:-20]: jobs.pop(old, None)
@@ -357,11 +387,12 @@ def calibrate_many(b: CalibManyIn):
 @app.post("/api/printers/{pid}/calibration-confirm")
 def calibration_confirm(pid: int, b: dict):
     p = get_printer(pid)
+    if u1_offset.pending(p.ip): raise HTTPException(409, "Use the U1 offset maintenance page to verify completion")
     if b.get("confirm_complete") is not True: raise HTTPException(400, "Confirm calibration has ended at the printer.")
     if not p.job_lock.acquire(False): raise HTTPException(409, "Printer busy")
     try:
         state = p.snapshot()
-        if state.get("adapter", "bambu_lan") not in ("creality", "bambu_lan") or not state.get("online") or state.get("print", {}).get("gcode_state") not in ("IDLE", "FINISH"):
+        if state.get("adapter", "bambu_lan") not in ("creality", "bambu_lan", "snapmaker_u1") or not state.get("online") or state.get("print", {}).get("gcode_state") not in ("IDLE", "FINISH"):
             raise HTTPException(409, "Printer must be online and idle after calibration.")
         if not cc.held(p.ip): raise HTTPException(409, "No calibration pending")
         cc.release(p.ip)
@@ -982,7 +1013,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.15.5-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.15.10-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):
@@ -1129,4 +1160,30 @@ install_anycubic_calibration(app,get_printer)
 # FARMIT_CAMERA_WALL_0215
 from .camera_wall import install as install_camera_wall
 camera_pool = install_camera_wall(app, get_printer)
+
+# Read-only U1 calibration diagnostics. Never sends motion commands.
+@app.get("/api/printers/{pid}/u1-calibration-diagnostics")
+def u1_calibration_diagnostics(pid: int):
+    p = get_printer(pid)
+    s = p.snapshot()
+    if s.get("adapter") != "snapmaker_u1":
+        raise HTTPException(409, "Snapmaker U1 required")
+    if not s.get("online"):
+        raise HTTPException(409, "Printer offline")
+    try:
+        objects = set(p._get('/printer/objects/list')['objects'])
+        wanted = objects & {'bed_mesh', 'machine_state_manager', 'resonance_tester', 'webhooks', 'print_stats', 'toolhead'}
+        status = p._get('/printer/objects/query?' + '&'.join(sorted(wanted)))['status'] if wanted else {}
+        commands = p._get('/printer/gcode/help')
+        if not isinstance(commands, dict): commands = {}
+        return {"version": "0.2.15.9-alpha", "firmware": s.get("printer_firmware"),
+                "objects": sorted(wanted), "commands": sorted(k for k in commands if any(t in k.upper() for t in ('CALIBRAT', 'BED_MESH', 'SHAPER', 'LEVEL', 'G28'))),
+                "status": status, "remote_calibration_enabled": bool(snap(p).get("capabilities", {}).get("calibration"))}
+    except Exception as exc:
+        raise HTTPException(502, "U1 diagnostic query failed: " + type(exc).__name__) from exc
+
+
+from .printers import u1_offset
+u1_offset.install(app, get_printer)
+
 app.mount("/static", StaticFiles(directory=config.FRONTEND_DIR), name="static")
