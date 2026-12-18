@@ -72,11 +72,12 @@ def row_for(path,meta,s):
     return dict(id=s['id'],name=s['name'],model=s['model'],qualified=ok,slot=-1,slots=r['slots'],reasons=r['errors'],warnings=r['warnings'],availability='Available' if ok else 'Unavailable')
 
 
-def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=True):
+def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=True,weight_guard=None):
     from .u1_native_start import native_start, StartRejected, detail
     def verify():
-        p._poll(); r=check(path,meta,snap(p),slot)
+        p._poll(); state=snap(p); r=check(path,meta,state,slot)
         if r['errors']: raise HTTPException(409,'; '.join(r['errors']))
+        if weight_guard and start: weight_guard(state)
         return r
     stage='preflight'
     sent=False

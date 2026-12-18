@@ -5,12 +5,13 @@ from pydantic import BaseModel
 from .printers import bambu_discovery, creality_printing as cp
 
 from .printers.dispatch import plan
-from . import print_preferences as prefs
+from . import print_preferences as prefs, filament_weight as fw
 
 class DetectIn(BaseModel):
     ip: str
 class PrintIn(BaseModel):
     file_id: int
+    filament_weights: list[dict] | None = None
     manual_nozzle: float | None = None
     selected_key: str | None = None
     confirm_color_substitution: bool = False
@@ -79,7 +80,9 @@ def install(app, get_printer, get_file, fpath, snap):
             from .printers.creality_dispatch import dispatch
             f=get_file(b.file_id)
             if not b.selected_key: raise HTTPException(409,'Reopen print setup to verify filament selection')
-            name=dispatch(p,fpath(f),json.loads(f['meta']),snap,expected_key=b.selected_key)
+            def guard(state):
+                fw.validate(fw.plan(fpath(f),json.loads(f['meta']),state,-1),b.filament_weights)
+            name=dispatch(p,fpath(f),json.loads(f['meta']),snap,expected_key=b.selected_key,weight_guard=guard if b.filament_weights is not None else None)
             return {'ok':True,'file':name}
         finally: p.job_lock.release()
     @app.post('/api/printers/{pid}/creality-experimental/control/{action}')

@@ -111,11 +111,12 @@ def kx_native_payload(name,m,size,bed_leveling):
                 'drying_settings':{'status':0,'target_temp':0,'duration':0,'remain_time':0},
                 'model_objects_skip_parts':[]}}
 
-def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=True):
+def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=True,weight_guard=None):
     stage='compatibility';sent=False
     def verify():
         p.refresh(require_ace=True); s=snap(p);r=check(path,meta,s,slot)
         if r['errors']:raise HTTPException(409,'; '.join(r['errors']))
+        if weight_guard and start: weight_guard(s)
         return mapping(meta,s,slot)[2]
     try:
         m=verify();h=hashlib.sha256();md5=hashlib.md5()

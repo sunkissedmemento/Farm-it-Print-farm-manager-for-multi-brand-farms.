@@ -2,7 +2,7 @@
 
 ### One platform. Multiple brands. Smarter printing.
 
-![Version](https://img.shields.io/badge/version-0.2.15.5--alpha-blue)
+![Version](https://img.shields.io/badge/version-0.2.16.0--alpha-blue)
 ![Status](https://img.shields.io/badge/status-alpha-orange)
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
@@ -10,9 +10,13 @@
 
 **Farm-it** is a local-first 3D print farm management platform designed to bring printers from different manufacturers into a single web dashboard. The goal is to simplify machine monitoring, print job distribution, filament management, and production workflows without switching between brand-specific applications.
 
-> **Development status:** **v0.2.15.10-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.3.0-alpha is a separate experimental preview, not the current backend version.
+> **Development status:** **v0.2.16.0-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.3.0-alpha is a separate experimental preview, not the current backend version.
 
-## Latest release — v0.2.15.5-alpha
+## Latest release — v0.2.16.0-alpha
+
+Optional manual per-spool filament weight checks before printing or supported loading. See release notes below for compatibility and limitations.
+
+## Previous release — v0.2.15.5-alpha
 
 - Experimental Camera Wall and go2rtc streaming integration.
 - Kobra X calibration preferences and passive report capture.
@@ -368,7 +372,7 @@ Automatic plate metadata/nominal lookup, forward sweep preview, experimental A1 
 
 Every subsequent patch must include an updated application version, README release notes, feature and fix descriptions, compatibility changes, known limitations, hardware validation status and applicable installation or upgrade instructions. Preserve historical entries and distinguish code presence from verified physical behavior. Do not represent an experimental preview as a stable release.
 
-**Current backend version:** v0.2.15.5-alpha  
+**Current backend version:** v0.2.16.0-alpha  
 **Status:** Active development / experimental alpha
 
 ## v0.2.15.6-alpha — Local Network Access
@@ -420,3 +424,13 @@ Every subsequent patch must include an updated application version, README relea
 - Adds /u1-offset/{printer_id}, a supervised native T0–T3 calibration workflow with persistent maintenance reservation and fresh idle/heater checks before operator-confirmed release.
 - Retains automatic bed leveling and existing mixed-brand group calibration; does not dispatch offset macros or bypass native preparation.
 - No firmware changes or extra dependencies. Hardware and full application integration remain untested.
+
+## v0.2.16.0-alpha — Optional manual filament weight verification
+
+- Before individual or batch print/start, optionally enter each resolved spool's gross scale weight, brand/variant and empty-spool tare. Type is supplied by the existing verified file/printer mapping.
+- Safe printable grams = gross − empty spool − 15 g, per spool. Insufficient or unknown sliced gram estimates block checked jobs before start. No pooling or automatic substitution of weighed sources. Unchecked jobs use the existing workflow.
+- Supports existing dispatch routes for Bambu Lab, Creality, Anycubic and Snapmaker U1 where a reliable mapping and explicit gram estimate exist. No new printer capabilities.
+- Loading (existing supported Bambu AMS / Creality CFS) can optionally check positive safe filament remaining; no print estimate is available for loading. Re-enter measurements when printing.
+- Presets are approximate and editable. Measure actual tare for unlisted or uncertain variants. No registration, inventory, RFID, sensors, or persistent weight records.
+- Slicer estimates are not actual consumption; reweigh before each operation. No automatic deduction after print in this release.
+- Requires v0.2.15.10-alpha. Stop the server, extract the patch ZIP, run `python apply_update.py <Farm-it root>`, restart and refresh. No dependencies or firmware upgrades. Installer, syntax and offline unit tests only; physical printer integration not yet tested.

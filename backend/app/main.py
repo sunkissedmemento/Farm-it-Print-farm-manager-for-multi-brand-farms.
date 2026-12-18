@@ -5,7 +5,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, W
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from . import config, gcode
+from . import config, gcode, filament_weight as fw
 from .network_access import network_access
 from .printers import creality_calibration as cc
 from .printers import u1_calibration as uc
@@ -85,7 +85,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.15.10-alpha'
+    s['farmit_version'] = '0.2.16.0-alpha'
     return s
 
 
@@ -647,32 +647,54 @@ def file_check(fid: int, printer: int, slot: int):
     return gcode.check(json.loads(f["meta"]), s, slot)
 
 
-def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True, on_progress=None) -> str:
+class WeightPlanIn(BaseModel):
+    printer: int
+    slot: int | str
+    file_id: int | None = None
+
+@app.get("/api/filament-weight/presets")
+def weight_presets():
+    return {"presets": fw.PRESETS, "reserve_g": fw.RESERVE_G}
+
+@app.post("/api/filament-weight/plan")
+def weight_plan(b: WeightPlanIn):
+    s = snap(get_printer(b.printer))
+    if b.file_id is None: return {"rows": fw.load_plan(s, b.slot)}
+    if type(b.slot) is not int: raise HTTPException(400, "Invalid print slot.")
+    f = get_file(b.file_id)
+    return {"rows": fw.plan(fpath(f), json.loads(f["meta"]), s, b.slot)}
+
+def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, start: bool = True, on_progress=None, filament_weights=None) -> str:
     p = get_printer(pid)
     if not p.job_lock.acquire(blocking=False):
         raise HTTPException(409, "This printer is already handling a Farm-it upload or print-start request.")
     try:
-        return _start_locked(pid, f, slot, bed_leveling, upload, start, on_progress)
+        return _start_locked(pid, f, slot, bed_leveling, upload, start, on_progress, filament_weights)
     finally:
         p.job_lock.release()
 
 
-def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None) -> str:
+def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None, filament_weights=None) -> str:
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
+    def guard(state, resolved=None):
+        if filament_weights is not None:
+            fw.validate(fw.plan(fpath(f), meta, state, slot, resolved=resolved), filament_weights)
+    weight_guard = guard if filament_weights is not None else None
+    if filament_weights is not None and start: guard(s)
     if s.get("filament_hold"): raise HTTPException(409, "Verify filament operation first")
     if s.get("calibration_hold"): raise HTTPException(409, "Calibration in progress or unverified")
     if s.get("adapter") == "anycubic":
-        result=anycubic_dispatch.dispatch(p,fpath(f),meta,snap,slot,upload,start,on_progress,bed_leveling)
+        result=anycubic_dispatch.dispatch(p,fpath(f),meta,snap,slot,upload,start,on_progress,bed_leveling,weight_guard=weight_guard)
         if start: finished_collected.pop(pid,None)
         return result
     if s.get("adapter") == "snapmaker_u1":
-        result = u1_dispatch.dispatch(p, fpath(f), meta, snap, slot, upload, start, on_progress, bed_leveling=bed_leveling)
+        result = u1_dispatch.dispatch(p, fpath(f), meta, snap, slot, upload, start, on_progress, bed_leveling=bed_leveling, weight_guard=weight_guard)
         if start: finished_collected.pop(pid, None)
         return result
     if s.get("adapter") == "creality":
         from .printers.creality_dispatch import dispatch
         if slot != -1: raise HTTPException(400, "Creality uses automatic filament selection.")
-        result = dispatch(p, fpath(f), meta, snap, upload, start, on_progress)
+        result = dispatch(p, fpath(f), meta, snap, upload, start, on_progress, weight_guard=weight_guard)
         if start: finished_collected.pop(pid, None)
         return result
     if s.get("adapter") != "bambu_lan": raise HTTPException(409, "Monitoring-only adapter; printing is disabled.")
@@ -715,6 +737,7 @@ def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, star
         s = snap(p)
         if not s["online"] or not startable(pid, s["print"].get("gcode_state")):
             raise HTTPException(409, "Printer is no longer ready to start this print.")
+        if weight_guard: guard(s, slots)
         # Only preload single-filament jobs using a conventional AMS tray.
         # Upload-only operations must not move or heat the printer.
         if meta["kind"] == "3mf" and len(slots) == 1 and slots[0] != 254:
@@ -731,9 +754,14 @@ def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, star
 
 @app.post("/api/printers/{pid}/print")
 def send_print(pid: int, file_id: int = Form(...), slot: int = Form(...),
-               bed_leveling: bool = Form(True), confirm_clear: bool = Form(False)):
+               bed_leveling: bool = Form(True), confirm_clear: bool = Form(False), filament_weights: str | None = Form(None)):
     if not confirm_clear: raise HTTPException(400, "Confirm the bed is clear before printing.")
-    return {"ok": True, "file": _start(pid, get_file(file_id), slot, bed_leveling)}
+    weights = None
+    if filament_weights is not None:
+        try: weights = json.loads(filament_weights)
+        except (ValueError, TypeError): raise HTTPException(400, "Invalid filament weight JSON.")
+        if weights is None: raise HTTPException(400, "Omit weight field to skip validation.")
+    return {"ok": True, "file": _start(pid, get_file(file_id), slot, bed_leveling, filament_weights=weights)}
 
 
 @app.get("/api/files/{fid}/qualify")
@@ -779,6 +807,7 @@ def qualify(fid: int):
 class Target(BaseModel):
     printer: int
     slot: int
+    filament_weights: list[dict] | None = Field(None, max_length=16)
 
 
 class ManyIn(BaseModel):
@@ -870,7 +899,7 @@ def _run_job(job: dict, f, b: ManyIn):
                         setrow(t.printer, "waiting", f"Starting in {left}s", int((b.stagger - left) * 100 / b.stagger)); time.sleep(1)
             try:
                 creality = get_printer(t.printer).snapshot().get("adapter") in ("creality", "snapmaker_u1", "anycubic")
-                _start(t.printer, f, t.slot, b.bed_leveling, upload=False, start=True)
+                _start(t.printer, f, t.slot, b.bed_leveling, upload=False, start=True, filament_weights=t.filament_weights)
                 if creality:
                     # Native adapter has already confirmed fresh status and unique filename.
                     setrow(t.printer, "started", "Print started", 100); prev, prev_at = t.printer, time.time()
@@ -894,7 +923,12 @@ def _run_job(job: dict, f, b: ManyIn):
 def print_many(fid: int, b: ManyIn):
     f = get_file(fid)
     if b.mode != "send" and not b.confirm_clear: raise HTTPException(400, "Confirm the beds are clear before printing.")
-    for t in b.targets: get_printer(t.printer)
+    for t in b.targets:
+        p = get_printer(t.printer)
+        if b.mode != "send" and t.filament_weights is not None:
+            fw.validate(fw.plan(fpath(f), json.loads(f["meta"]), snap(p), t.slot), t.filament_weights)
+    if len({t.printer for t in b.targets}) != len(b.targets):
+        raise HTTPException(400, "Duplicate printer targets.")
     jid = uuid.uuid4().hex[:10]
     rows = {t.printer: {"printer": t.printer, "state": "queued", "message": "Queued"} for t in b.targets}
     jobs[jid] = {"rows": rows, "done": False}
@@ -916,6 +950,7 @@ from .filament_ops import operate as _manual_ams
 class ManualAMSTarget(BaseModel):
     printer: int
     slot: int | str | None = None
+    filament_weights: list[dict] | None = Field(None, max_length=16)
 
 class ManualAMSIn(BaseModel):
     action: str = Field(pattern='^(load|unload)$')
@@ -937,11 +972,17 @@ def _run_manual_ams(job, targets, action, stagger):
                 if cc.held(p.ip) or cf.held(p.ip): raise HTTPException(409, "Maintenance pending")
                 if p.snapshot().get('adapter') == 'creality':
                     if not p.job_lock.acquire(False): raise HTTPException(409, 'Printer busy')
-                    try: msg = cf.operate(p, snap(p), action, target.slot)
+                    try:
+                         if action == 'load' and target.filament_weights is not None:
+                             fw.validate(fw.load_plan(snap(p), target.slot), target.filament_weights)
+                         msg = cf.operate(p, snap(p), action, target.slot)
                     finally: p.job_lock.release()
                     row.update(state='pending_verification', message=msg)
                     continue
-                msg = _manual_ams(p, action, target.slot)
+                def load_guard():
+                    if action == 'load' and target.filament_weights is not None:
+                        fw.validate(fw.load_plan(snap(p), target.slot), target.filament_weights)
+                msg = _manual_ams(p, action, target.slot, weight_guard=load_guard)
                 row.update(state='completed', message=msg)
             except Exception as e:
                 row.update(state='failed', message=str(e.detail) if isinstance(e, HTTPException) else str(e))
@@ -956,6 +997,8 @@ def manual_ams_many(b: ManualAMSIn):
     targets = list({t.printer: t for t in b.targets}.values())
     for t in targets:
         p = get_printer(t.printer)
+        if b.action == 'load' and t.filament_weights is not None:
+            fw.validate(fw.load_plan(snap(p), t.slot), t.filament_weights)
         if p.snapshot().get('adapter') == 'anycubic': raise HTTPException(409, 'Use native Anycubic ACE controls')
         if p.snapshot().get('adapter') == 'snapmaker_u1': raise HTTPException(409, "U1 load/unload not enabled in this release")
         if p.snapshot().get('adapter') == 'creality':
@@ -1013,7 +1056,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.15.10-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.16.0-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):

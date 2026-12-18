@@ -28,7 +28,7 @@ def _ready(p, state):
         raise RuntimeError('Printer must be idle or finished.')
 
 
-def operate(p, action, slot=None):
+def operate(p, action, slot=None, weight_guard=None):
     if MODELS.get(p.serial[:3]) not in SUPPORTED:
         raise RuntimeError('Manual AMS operations currently enabled for P1S/P1P only.')
     if not p.job_lock.acquire(blocking=False):
@@ -46,6 +46,7 @@ def operate(p, action, slot=None):
                 raise RuntimeError('Select a conventional AMS slot.')
             if gcode.slot_present(d, slot) is not True or not (gcode.slot_tray(d, slot) or {}).get('tray_type'):
                 raise RuntimeError('Selected tray is empty, unknown, or missing material settings.')
+            if weight_guard: weight_guard()
             p.ensure_ams_loaded(slot)
             return f'AMS tray {slot + 1} confirmed active.'
         if action != 'unload':

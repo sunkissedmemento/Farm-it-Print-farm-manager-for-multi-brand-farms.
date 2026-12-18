@@ -26,11 +26,12 @@ def fingerprint(path):
 def signature(slot):
     return tuple(slot.get(k) for k in ('key','box','slot','external','material','color','presence'))
 
-def dispatch(p, path, meta, snap, upload=True, start=True, on_progress=None, expected_key=None):
+def dispatch(p, path, meta, snap, upload=True, start=True, on_progress=None, expected_key=None, weight_guard=None):
     state = snap(p)
     errors, chosen = checked(meta, state)
     if expected_key is not None and (not chosen or chosen.get('key') != expected_key): errors.append('Filament selection changed; reopen print setup.')
     if errors or not chosen: raise HTTPException(409, '; '.join(errors) or 'No matching filament')
+    if weight_guard and start: weight_guard(state)
     identity = prefs.identity(state)
     key = (p.id, identity, fingerprint(path))
     if upload:
@@ -60,6 +61,7 @@ def dispatch(p, path, meta, snap, upload=True, start=True, on_progress=None, exp
     state = snap(p); errors, chosen = checked(meta, state)
     if prefs.identity(state)!=identity or not chosen or signature(chosen)!=chosen_sig: errors.append('Printer or filament changed before start.')
     if errors: raise HTTPException(409, '; '.join(errors))
+    if weight_guard: weight_guard(state)
     sent=time.time()
     try: cp.launch(p.ip, remote, meta, chosen)
     except Exception as e: raise HTTPException(502, 'Start outcome uncertain. Inspect printer locally; do not retry.') from e
