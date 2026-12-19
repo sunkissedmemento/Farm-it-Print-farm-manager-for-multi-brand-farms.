@@ -74,10 +74,10 @@ def row_for(path,meta,s):
 
 def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=True,weight_guard=None):
     from .u1_native_start import native_start, StartRejected, detail
-    def verify():
+    def verify(consume=False):
         p._poll(); state=snap(p); r=check(path,meta,state,slot)
         if r['errors']: raise HTTPException(409,'; '.join(r['errors']))
-        if weight_guard and start: weight_guard(state)
+        if weight_guard and start: weight_guard(state,consume=consume)
         return r
     stage='preflight'
     sent=False
@@ -103,6 +103,7 @@ def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=Tr
             info=p._get('/server/files/metadata?'+urlencode({'filename':name}))
             if info.get('size')!=path.stat().st_size: raise HTTPException(409,'Uploaded file size not confirmed; upload again.')
             stage='native WebSocket start'
+            r=verify(consume=True)
             sent=True
             try: native_start(p,name,r['slots'],bed_leveling)
             except StartRejected as e:

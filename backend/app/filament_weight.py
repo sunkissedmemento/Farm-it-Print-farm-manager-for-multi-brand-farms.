@@ -8,13 +8,25 @@ from fastapi import HTTPException
 RESERVE_G = 15
 # Approximate community reference values, not manufacturer-certified. Always editable.
 PRESETS = {
-    "Bambu Lab": {"Standard reusable white":207,"Transparent reusable":217,"High-temperature reusable":215,"Standard + cardboard core":250,"High-temperature + core":260},
+    "Bambu Lab": {"Spool only":207,"With carton":250},
     "eSUN": {"Transparent plastic":220,"Black plastic":230,"Cardboard":161,"eSpool+":212,"Bolted transparent":225},
     "Anycubic": {"Plastic":127,"Cardboard":125,"Reusable five-spoke":218},
     "Creality": {"Standard plastic":210,"Clear plastic":158,"Cardboard":170,"Ender lightweight plastic":88,"Hyper (measure tare)":None,"CR (measure tare)":None,"Other variant (measure tare)":None},
     "SUNLU": {"Lightweight plastic":125,"Transparent lightweight":139,"Heavy black":220,"Gen3 reusable + core":215},
     "Other": {"Custom measured tare":None},
 }
+
+# Accept older clients and saved measurements without replacing their measured tare.
+_BAMBU_VARIANT_ALIASES = {
+    "Standard reusable white":"Spool only", "Transparent reusable":"Spool only",
+    "High-temperature reusable":"Spool only", "Standard + cardboard core":"With carton",
+    "High-temperature + core":"With carton",
+}
+
+def canonical_variant(brand,variant):
+    if brand=="Bambu Lab" and isinstance(variant,str):
+        return _BAMBU_VARIANT_ALIASES.get(variant,variant)
+    return variant
 
 def fail(message):
     raise HTTPException(409, "Filament weight: " + message)
@@ -89,7 +101,7 @@ def required_grams(path,meta,ids,*,fixed_tools=False):
     if any(v<=0 for v in values): fail("Required weight unavailable; export a file with slicer weight in grams.")
     return values
 
-def plan(path,meta,s,slot,*,resolved=None):
+def plan(path,meta,s,slot,*,resolved=None,include_weights=True):
     from . import gcode
     from .printers import anycubic_dispatch, u1_dispatch, creality_dispatch
     adapter=s.get("adapter","bambu_lan")
@@ -123,8 +135,8 @@ def plan(path,meta,s,slot,*,resolved=None):
     else: fail("Printer adapter does not support print weight checks.")
     if not rows: fail("No resolved filament source.")
     ids=[int(f["id"]) for _,_,f,_ in rows]
-    mass=required_grams(path,meta,ids,fixed_tools=adapter=="snapmaker_u1")
-    return [{"slot":k,"label":label,"material":str(f["type"]).strip().upper(),"color":str(color),"required_g":g} for (k,label,f,color),g in zip(rows,mass)]
+    mass=required_grams(path,meta,ids,fixed_tools=adapter=="snapmaker_u1") if include_weights else [None]*len(ids)
+    return [{"slot":k,"label":label,"material":str(f["type"]).strip().upper(),"color":str(color),"required_g":g,"filament_id":int(f["id"])} for (k,label,f,color),g in zip(rows,mass)]
 
 def load_plan(s,slot):
     from . import gcode
@@ -154,7 +166,7 @@ def validate(rows,measurements):
         x=by_slot[r["slot"]]
         if x.get("material")!=r["material"] or not r["material"] or x.get("color")!=r["color"]:
             fail(r["label"]+": filament changed or material unknown; reweigh.")
-        brand=x.get("brand"); variant=x.get("variant")
+        brand=x.get("brand"); variant=canonical_variant(brand,x.get("variant"))
         if not isinstance(brand,str) or brand not in PRESETS or not isinstance(variant,str) or variant not in PRESETS[brand]:
             fail("Select a spool brand and variant.")
         gross=number(x.get("gross_g"),"Gross weight")

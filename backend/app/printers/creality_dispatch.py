@@ -61,7 +61,7 @@ def dispatch(p, path, meta, snap, upload=True, start=True, on_progress=None, exp
     state = snap(p); errors, chosen = checked(meta, state)
     if prefs.identity(state)!=identity or not chosen or signature(chosen)!=chosen_sig: errors.append('Printer or filament changed before start.')
     if errors: raise HTTPException(409, '; '.join(errors))
-    if weight_guard: weight_guard(state)
+    if weight_guard: weight_guard(state,consume=True)
     sent=time.time()
     try: cp.launch(p.ip, remote, meta, chosen)
     except Exception as e: raise HTTPException(502, 'Start outcome uncertain. Inspect printer locally; do not retry.') from e

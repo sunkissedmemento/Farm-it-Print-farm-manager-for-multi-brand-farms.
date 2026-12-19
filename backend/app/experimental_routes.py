@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from .printers import bambu_discovery, creality_printing as cp
 
 from .printers.dispatch import plan
-from . import print_preferences as prefs, filament_weight as fw
+from . import print_preferences as prefs, filament_weight as fw, slot_weight as sw
 
 class DetectIn(BaseModel):
     ip: str
@@ -68,6 +68,9 @@ def install(app, get_printer, get_file, fpath, snap):
         warnings=[]
         if not errors and (meta.get('filaments') or [{}])[0].get('color') and chosen and str(chosen.get('color') or '').lstrip('#').upper()!=str(meta['filaments'][0]['color']).lstrip('#').upper():
             warnings.append('Same material, different color (allowed in printer settings).')
+        if not errors and allowed(p):
+            try:sw.guard(pid,fpath(f),meta,state,-1)
+            except HTTPException as e:errors.append(str(e.detail))
         return {'errors':errors,'warnings':warnings,'plan':choices,'enabled':allowed(p),'selected':chosen,'reported_nozzle':state['print'].get('nozzle_diameter'),'settings':settings}
     @app.post('/api/printers/{pid}/creality-experimental/print')
     def start(pid:int,b:PrintIn):
@@ -80,9 +83,9 @@ def install(app, get_printer, get_file, fpath, snap):
             from .printers.creality_dispatch import dispatch
             f=get_file(b.file_id)
             if not b.selected_key: raise HTTPException(409,'Reopen print setup to verify filament selection')
-            def guard(state):
-                fw.validate(fw.plan(fpath(f),json.loads(f['meta']),state,-1),b.filament_weights)
-            name=dispatch(p,fpath(f),json.loads(f['meta']),snap,expected_key=b.selected_key,weight_guard=guard if b.filament_weights is not None else None)
+            def guard(state,consume=False):
+                sw.guard(pid,fpath(f),json.loads(f['meta']),state,-1,b.filament_weights,consume=consume)
+            name=dispatch(p,fpath(f),json.loads(f['meta']),snap,expected_key=b.selected_key,weight_guard=guard)
             return {'ok':True,'file':name}
         finally: p.job_lock.release()
     @app.post('/api/printers/{pid}/creality-experimental/control/{action}')

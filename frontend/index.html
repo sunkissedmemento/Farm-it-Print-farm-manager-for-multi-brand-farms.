@@ -167,7 +167,6 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <label>File<select id="pfile"></select></label>
 <label>Filament slot<select id="pslot"></select></label>
 <div id="pchk" aria-live="polite"></div>
-<label class="row"><input type="checkbox" id="pweight">Check measured filament weight (optional)</label>
 <label class="row"><input type="checkbox" id="plevel" checked>Level the bed first</label>
 <label class="row"><input type="checkbox" id="pclear">The bed is clear and I am at the printer</label>
 <p class="err" id="perr" role="alert"></p>
@@ -176,7 +175,6 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <dialog id="mdlg"><form id="mform" method="dialog"><h2 class="t" id="mtitle">Send to printers</h2>
 <ol class="steps"><li id="s1" class="on">1 Choose printers</li><li id="s2">2 Send file</li><li id="s3">3 Print</li></ol>
 <p id="msum">Checking printers…</p><div id="mlist"></div><div id="mres" aria-live="polite"></div>
-<label class="row"><input type="checkbox" id="mweight">Check measured filament weight before printing (optional)</label>
 <label class="row" id="mclearw"><input type="checkbox" id="mclear">The beds on all selected printers are clear</label>
 <label class="row"><input type="checkbox" id="mlevel" checked>Level the beds first</label>
 <div id="mstag"><label class="row">Delay between printers<input type="number" id="mdelay" min="0" max="600" value="10" style="width:76px;margin:0 8px"> seconds</label>
@@ -216,6 +214,7 @@ label.mrow.dis{opacity:.65;cursor:default}label.mrow input{margin-top:4px}.bad{c
 <label id="fotherw" hidden>Brand name<input id="fother" maxlength="30" placeholder="eSun, Polymaker, Sunlu"></label>
 <label>Type<select id="fline"></select></label>
 <label>Material<select id="fmat"></select></label>
+<div id="fweight"></div>
 <label>Color <span class="sub" id="fcname"></span></label><div class="swatches" id="fsw" role="group" aria-label="Color palette"></div>
 <label>Custom color<input type="color" id="fcol" value="#ffffff"></label>
 <p class="err" id="ferr" role="alert"></p>
@@ -241,14 +240,14 @@ function cls(p){if(!p.online)return 'off';const s=p.print.gcode_state;
  if(s==='FAILED'&&p.acked)return 'idle';
  if(s==='CALIBRATING'||s==='FAILED'||s==='PAUSE'||p.print.print_error>0||(p.print.hms||[]).length)return 'attention';return 'idle';}
 const modelLabel=p=>p.model?p.model+(p.combo===true?' Combo':p.combo===false?' Non Combo':''):(p.brand?p.brand+' · Unknown model':'Unknown model');
-function fil(p){const d=p.print;if(p.adapter==='anycubic')return (d.anycubic_slots||[]).map(h=>`<span class="sub" style="display:inline-block;margin:4px"><i style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${Array.isArray(h.color)?'rgb('+h.color.map(Number).join(',')+')':'transparent'}"></i> ${esc('ACE '+h.box+':'+(h.index+1)+' '+(h.material||'Unknown')+(h.loaded?' · Loaded':''))}</span>`).join('');if(p.adapter==='snapmaker_u1')return u1Fil(p);if(!p.online||p.capabilities?.filament_settings===false)return '';
+function fil(p){const d=p.print;if(p.adapter==='anycubic')return (d.anycubic_slots||[]).map(h=>{const supported=(d.anycubic_box_ids||[]).length===1&&[-1,0].includes(d.anycubic_box_ids[0])&&h.box===d.anycubic_box_ids[0];return `<${supported?'button type="button" data-weight-native="'+esc(h.index)+'" data-weight-pid="'+p.id+'"':'span'} class="sub" style="display:inline-block;margin:4px"><i style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${Array.isArray(h.color)?'rgb('+h.color.map(Number).join(',')+')':'transparent'}"></i> ${esc('ACE '+h.box+':'+(h.index+1)+' '+(h.material||'Unknown')+(h.loaded?' · Loaded':''))}${supported&&p.slot_weights?.[h.index]?.enabled?' · '+Number(p.slot_weights[h.index].safe_g).toFixed(1)+' g safe':''}</${supported?'button':'span'}>`;}).join('');if(p.adapter==='snapmaker_u1')return u1Fil(p);if(!p.online||p.capabilities?.filament_settings===false)return '';
  const units=d.ams?.ams||[];const printing=['RUNNING','PAUSE','PREPARE'].includes(d.gcode_state);
  let now=parseInt(d.ams?.tray_now);if(!(now===254||(now>=0&&now<16)))now=NaN;  // 254 = external spool, 255/missing = nothing loaded
  const act=printing?(Number.isNaN(now)?(units.length?NaN:254):now):NaN;  // a printer without an AMS can only print from the external spool
  const cell=(label,r,on,slot)=>{const pr=slotPresent(d,slot),ok=!!(r&&r.tray_type)&&pr!==false,unk=pr===true&&!(r&&r.tray_type);const c=ok&&r.tray_color?'#'+r.tray_color.slice(0,6):'transparent';
   const br=p.brands?.[slot]||'',rem=ok&&r.remain>0?r.remain+'%':'',sn=slot===254?pr:null;
   const use=act===slot;
-  return `<button class="slot${use?' use':on&&!printing?' on':''}${ok||unk?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):unk?'Spool':'Empty'}</b><small>${use?'In use':esc(unk?'Set material':sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small></button>`;};
+  return `<button class="slot${use?' use':on&&!printing?' on':''}${ok||unk?'':' empty'}${sn===false?' nofil':''}" data-slot="${slot}" data-pid="${p.id}" title="${esc([br,r?.tray_sub_brands||r?.tray_type||'Empty',rem].filter(Boolean).join(' · '))}. Click to edit"><i style="--c:${esc(c)}"></i><span>${esc(label)}</span><b>${ok?esc(r.tray_type):unk?'Spool':'Empty'}</b><small>${use?'In use':esc(unk?'Set material':sn!==null?(sn?'Loaded':'No filament'):(br||rem))}</small>${p.slot_weights?.[slot]?.enabled?`<small>${esc(Number(p.slot_weights[slot].safe_g).toFixed(1))} g safe</small>`:''}</button>`;};
  let h='';units.forEach(u=>{const ui=parseInt(u.id)||0,trays=u.tray||[];
   for(let i=0;i<4;i++){const r=trays.find(x=>parseInt(x.id)===i);h+=cell(units.length>1?String.fromCharCode(65+ui)+(i+1):String(i+1),r,now===ui*4+i,ui*4+i);}});
  h+=cell('Ext',d.vt_tray,now===254,254);return `<div class="fil${Number.isNaN(act)?'':' busy'}">${h}</div>`;}
@@ -258,7 +257,7 @@ function u1Fil(p){
  return '<div class="sub">Toolheads · native RFID / reported data</div><div class="fil">'+tools.map(h=>{
  const rgb=/^#[0-9a-f]{6}$/i.test(h.color||'')?h.color:'transparent';
  const temp=h.temperature==null?'—':t(h.temperature), target=h.target==null?'':` / ${t(h.target)}`;
- return `<div class="slot${h.active?' use':''}" title="${esc([h.vendor,h.source,h.present===true?'Filament detected':h.present===false?'No filament':'Presence unknown'].filter(Boolean).join(' · '))}"><i style="--c:${rgb}"></i><span>${esc(h.label)}${h.active?' · Active':''}</span><b>${esc(h.material||'Unknown')}</b><small>${esc(temp+target)} · ${h.nozzle==null?'Nozzle ?':esc(h.nozzle+' mm')}</small><small>${h.present===true?'Loaded':h.present===false?'Empty':'Presence unknown'}</small><small>${h.rfid?'RFID recognized':h.source?esc(h.source):'RFID not confirmed'}</small></div>`;
+ return `<button type="button" data-weight-native="${esc(h.index)}" data-weight-pid="${p.id}" class="slot${h.active?' use':''}" title="${esc([h.vendor,h.source,h.present===true?'Filament detected':h.present===false?'No filament':'Presence unknown'].filter(Boolean).join(' · '))}"><i style="--c:${rgb}"></i><span>${esc(h.label)}${h.active?' · Active':''}</span><b>${esc(h.material||'Unknown')}</b><small>${esc(temp+target)} · ${h.nozzle==null?'Nozzle ?':esc(h.nozzle+' mm')}</small><small>${h.present===true?'Loaded':h.present===false?'Empty':'Presence unknown'}</small><small>${h.rfid?'RFID recognized':h.source?esc(h.source):'RFID not confirmed'}</small>${p.slot_weights?.[h.index]?.enabled?`<small>${Number(p.slot_weights[h.index].safe_g).toFixed(1)} g safe</small>`:''}</button>`;
  }).join('')+'</div>';
 }
 const slotPresent=(d,slot)=>{const a=d.ams||{};
@@ -414,7 +413,7 @@ $('grid').addEventListener('click',async e=>{
   const r=await fetch(`/api/printers/${cb.dataset.id}/control/${a}`,{method:'POST'});say(r.ok?a[0].toUpperCase()+a.slice(1)+' sent':'Command failed');}});
 
 /* filament editor */
-const GEN='Other / generic';let PAL={};fetch('/static/palettes.json').then(r=>r.json()).then(j=>PAL=j).catch(()=>{});
+const GEN='Other / generic';let slotWeightEditor=null;let PAL={};fetch('/static/palettes.json').then(r=>r.json()).then(j=>PAL=j).catch(()=>{});
 $('fmat').innerHTML=MATS.map(m=>`<option>${m}</option>`).join('');
 const curLine=()=>PAL[$('fbrand').value]?.[$('fline').value];
 function fillLines(sel){$('fline').innerHTML=Object.keys(PAL[$('fbrand').value]).map(l=>`<option>${esc(l)}</option>`).join('');if(sel)$('fline').value=sel;fillColors();}
@@ -435,14 +434,14 @@ function openFil(p_,slot){if(!Object.keys(PAL).length){say('Palette still loadin
  for(const bb of Object.keys(PAL))if(bb!==GEN)for(const ll of Object.keys(PAL[bb]))if(saved===bb+' '+ll){b=bb;l=ll;}
  $('fbrand').value=b;$('fother').value=b===GEN?saved:'';fillLines(l);
  if(!l)$('fmat').value=MATS.includes(tray?.tray_type)?tray.tray_type:'PLA';
- pick(tray?.tray_color?'#'+tray.tray_color.slice(0,6):'#ffffff','');$('ferr').textContent='';$('fdlg').showModal();}
+ pick(tray?.tray_color?'#'+tray.tray_color.slice(0,6):'#ffffff','');slotWeightEditor=FarmSlotWeight.mount($('fweight'),p,slot,saved);$('ferr').textContent='';$('fdlg').showModal();}
 $('fcancel').onclick=()=>$('fdlg').close();
 $('fform').onsubmit=async e=>{e.preventDefault();$('fsave').disabled=true;$('ferr').textContent='';
  const b=$('fbrand').value,L=curLine(),gen=b===GEN;
  const body={slot:fslot,brand:gen?$('fother').value.trim():b+' '+$('fline').value,material:$('fmat').value,color:$('fcol').value,
   preset:L.preset||null,nozzle_min:L.nozzle?.[0]||null,nozzle_max:L.nozzle?.[1]||null};
- try{const r=await fetch(`/api/printers/${fpid}/filament`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!r.ok){$('ferr').textContent=await err(r);return;}$('fdlg').close();say('Filament saved');}catch{$('ferr').textContent='Cannot reach the Bambu Farm server.';}finally{$('fsave').disabled=false;}};
+ try{body.slot_weight=slotWeightEditor.read();const r=await fetch(`/api/printers/${fpid}/filament`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok){$('ferr').textContent=await err(r);return;}$('fdlg').close();say('Filament saved');}catch(e){$('ferr').textContent=e.message||'Cannot reach Farm-it.';}finally{$('fsave').disabled=false;}};
 
 /* files */
 $('upload').onclick=()=>$('ufile').click();
@@ -463,7 +462,7 @@ $('fgrid').onclick=async e=>{
 let mfid=null,mq=[],mstage='choose',msent=[];
 function mset(s){mstage=s;const n={choose:0,sent:1,done:2}[s];['s1','s2','s3'].forEach((id,i)=>$(id).className=i<n?'done':i===n?'on':'');
  $('mbSend').hidden=$('mbPrint').hidden=s!=='choose';$('mbStart').hidden=s!=='sent';$('mclearw').hidden=s==='done';$('mstag').hidden=s==='done';$('mlevel').closest('label').hidden=s!=='choose'&&s!=='sent';}
-async function openMulti(fid){mfid=fid;msent=[];$('mweight').checked=false;mset('choose');const f=files.find(x=>x.id===fid);
+async function openMulti(fid){mfid=fid;msent=[];mset('choose');const f=files.find(x=>x.id===fid);
  $('mtitle').textContent='Send '+f.name;$('msum').textContent='Checking printers…';$('mlist').innerHTML='';$('mres').innerHTML='';$('mclear').checked=false;$('mdlg').showModal();
  let why='';try{const r=await fetch(`/api/files/${fid}/qualify`);if(r.ok)mq=await r.json();else why=await err(r)+' (HTTP '+r.status+')';}catch{why='Cannot reach the Bambu Farm server.';}
  if(why){mq=list.map(p=>({id:p.id,name:p.name,model:p.model,qualified:false,slot:null,reasons:['Compatibility check unavailable.']}));
@@ -490,7 +489,7 @@ function showRows(rows){$('mres').innerHTML=rows.map(x=>{
 async function mrun(mode){const ids=mode==='start'?msent:picked();if(!ids.length)return;
  let targets=ids.map(id=>({printer:id,slot:-1}));
  ['mbSend','mbPrint','mbStart'].forEach(id=>$(id).disabled=true);$('mres').innerHTML='<p class="sub">Working…</p>';
- try{if(mode!=='send'){targets=await FarmWeight.collect($('mweight').checked,targets,mfid);if(!targets){syncM();$('mres').textContent='Weight check cancelled; no print sent.';return;}}const r=await fetch(`/api/files/${mfid}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets,mode,bed_leveling:$('mlevel').checked,confirm_clear:$('mclear').checked,stagger:Math.max(0,Math.min(600,+$('mdelay').value||0)),wait_heat:$('mwait').checked})});
+ try{const r=await fetch(`/api/files/${mfid}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets,mode,bed_leveling:$('mlevel').checked,confirm_clear:$('mclear').checked,stagger:Math.max(0,Math.min(600,+$('mdelay').value||0)),wait_heat:$('mwait').checked})});
   if(!r.ok){$('mres').innerHTML=`<div class="warn">${esc(await err(r))}</div>`;syncM();return;}
   const {job}=await r.json();let j;
   do{await new Promise(s=>setTimeout(s,600));j=await (await fetch('/api/jobs/'+job)).json();showRows(j.rows);}while(!j.done);
@@ -540,12 +539,9 @@ $('pform').onsubmit=async e=>{e.preventDefault();const b=$('pgo');b.disabled=tru
  const target=pid,ac=list.find(x=>x.id===target)?.adapter==='anycubic';
  if(ac){if(window.farmitAnycubicSendBusy)return;window.farmitAnycubicSendBusy=true;for(const id of ['pcancel','pfile','pslot','pclear'])$(id).disabled=true;b.textContent='Uploading / verifying start…';}
  try{
-  const wt=await FarmWeight.collect($('pweight').checked,[{printer:target,slot:Number(fd.get('slot'))}],Number(fd.get('file_id')));
-  if(!wt){$('perr').textContent='Weight check cancelled; no print sent.';return;}
-  if(wt[0].filament_weights)fd.set('filament_weights',JSON.stringify(wt[0].filament_weights));
   if(ac){
    const fileId=Number(fd.get('file_id')),slot=Number(fd.get('slot'));
-   const r=await fetch(`/api/files/${fileId}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets:wt,mode:'print',bed_leveling:$('plevel').checked,confirm_clear:$('pclear').checked,stagger:0,wait_heat:false})});
+   const r=await fetch(`/api/files/${fileId}/print-many`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets:[{printer:target,slot}],mode:'print',bed_leveling:$('plevel').checked,confirm_clear:$('pclear').checked,stagger:0,wait_heat:false})});
    if(!r.ok)throw Error('HTTP '+r.status+': '+await err(r));const queued=await r.json();if(!queued.job)throw Error('Server returned no job ID.');
    const end=Date.now()+600000;let errors=0,done=false;
    while(Date.now()<end){await new Promise(resolve=>setTimeout(resolve,900));let j;
@@ -663,7 +659,7 @@ amDialog.id='manualams';
 amDialog.innerHTML=`<form id="amform"><h2 id="amtitle">Filament management</h2>
 <label>Operation <select id="amaction"><option value="load">Load filament</option><option value="unload">Unload active filament</option></select></label>
 <div class="btns" id="amgroups"><button type="button" class="btn sm" id="amall">Select all ready</button><button type="button" class="btn sm" id="amnone">Select none</button><select id="amtag"><option value="">All tags</option></select></div>
-<div id="amrows"></div><label><input type="checkbox" id="amweight"> Check measured filament weight before loading (optional)</label><label>Delay between printers (seconds) <input id="amdelay" type="number" min="0" max="600" value="10"></label>
+<div id="amrows"></div><label>Delay between printers (seconds) <input id="amdelay" type="number" min="0" max="600" value="10"></label>
 <label><input id="amclear" type="checkbox"> I confirm every selected printer is clear and supervised.</label>
 <div id="amresult" aria-live="polite"></div><div class="btns"><button type="button" class="btn" id="amclose">Close</button><button class="btn primary" id="amgo" type="submit">Start</button></div></form>`;
 document.body.append(amDialog);
@@ -683,7 +679,7 @@ function amOpen(id=null,action='load'){
  if(amRunning){if(!amDialog.open)amDialog.showModal();return;}
  amId=id;$('amtitle').textContent=id===null?'Group filament management':'Filament · '+(list.find(p=>p.id===id)?.name||id);
  $('amgroups').hidden=id!==null;$('amtag').innerHTML='<option value="">All tags</option>'+[...new Set(list.flatMap(p=>p.tags||[]))].sort().map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('');
- $('amaction').value=action;$('amweight').checked=false;$('amclear').checked=false;$('amresult').textContent='';amDraw();amDialog.showModal();
+ $('amaction').value=action;$('amclear').checked=false;$('amresult').textContent='';amDraw();amDialog.showModal();
 }
 $('amaction').onchange=amDraw;$('amtag').onchange=amDraw;$('amrows').onchange=amSync;$('amclear').onchange=amSync;
 $('amall').onclick=()=>{amDialog.querySelectorAll('[data-am-p]:not(:disabled)').forEach(x=>x.checked=true);amSync();};
@@ -696,7 +692,7 @@ $('amform').onsubmit=async e=>{
  let targets=[...amDialog.querySelectorAll('[data-am-p]:checked')].map(x=>({printer:+x.dataset.amP,slot:$('amaction').value==='load'?(list.find(p=>p.id===+x.dataset.amP)?.adapter==='creality'?amDialog.querySelector(`[data-am-slot="${x.dataset.amP}"]`).value:+amDialog.querySelector(`[data-am-slot="${x.dataset.amP}"]`).value):null}));
  if(!targets.length)return;
  amRunning=true;amSync();$('amresult').textContent='Submitting…';
- try{if($('amaction').value==='load'){targets=await FarmWeight.collect($('amweight').checked,targets);if(!targets){$('amresult').textContent='Weight check cancelled; no load sent.';return;}}const r=await fetch('/api/filament-many',{method:'POST',headers:JH,body:JSON.stringify({action:$('amaction').value,targets,confirm_clear:true,stagger:Math.max(0,Math.min(600,+$('amdelay').value||0))})});
+ try{const r=await fetch('/api/filament-many',{method:'POST',headers:JH,body:JSON.stringify({action:$('amaction').value,targets,confirm_clear:true,stagger:Math.max(0,Math.min(600,+$('amdelay').value||0))})});
  if(!r.ok)throw new Error(await err(r));const {job}=await r.json();let j;
  do{await new Promise(s=>setTimeout(s,1000));const q=await fetch('/api/jobs/'+job);if(!q.ok)throw new Error('Job status unavailable; inspect printers before retrying.');j=await q.json();
  $('amresult').innerHTML=j.rows.map(x=>`<div class="${x.state==='failed'?'warn':x.state==='completed'?'okmsg':'note'}">${esc(list.find(p=>p.id===x.printer)?.name||x.printer)}: ${esc(x.message)}</div>`).join('');}while(!j.done);
@@ -725,12 +721,12 @@ render();loadFiles();connect();
 <script src="/static/farmit-anycubic.js?v=02155"></script>
 <script src="/static/farmit-ui.js?v=02130"></script>
 <script src="/static/farmit-rename.js"></script>
-<script src="/static/farmit-operations.js?v=02131"></script>
+<script src="/static/farmit-operations.js?v=02163"></script>
 <script src="/static/farmit-creality.js?v=023"></script>
-<script src="/static/farmit-filament.js?v=022"></script>
+<script src="/static/slot_weight.js?v=02162"></script>
+<script src="/static/farmit-filament.js?v=02161"></script>
 <script src="/static/farmit-parity-test.js?v=023"></script>
-<script src="/static/filament_weight.js?v=02160"></script>
-<script src="/static/farmit-unified-print.js?v=02160"></script>
+<script src="/static/farmit-unified-print.js?v=02161"></script>
 <script src="/static/farmit-group-collect.js?v=02131"></script>
 <!-- FARMIT LIST POLISH START -->
 <link rel="stylesheet" href="/static/farmit-list-polish.css?v=02112">

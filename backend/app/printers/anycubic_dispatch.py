@@ -113,10 +113,10 @@ def kx_native_payload(name,m,size,bed_leveling):
 
 def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=True,weight_guard=None):
     stage='compatibility';sent=False
-    def verify():
+    def verify(consume=False):
         p.refresh(require_ace=True); s=snap(p);r=check(path,meta,s,slot)
         if r['errors']:raise HTTPException(409,'; '.join(r['errors']))
-        if weight_guard and start: weight_guard(s)
+        if weight_guard and start: weight_guard(s,consume=consume)
         return mapping(meta,s,slot)[2]
     try:
         m=verify();h=hashlib.sha256();md5=hashlib.md5()
@@ -128,7 +128,7 @@ def dispatch(p,path,meta,snap,slot,upload,start,on_progress=None,bed_leveling=Tr
         stage='storage verification';p.verify_file(name,path.stat().st_size)
         if upload and on_progress:on_progress(path.stat().st_size,path.stat().st_size)
         if start:
-            m=verify();stage='native print start'
+            m=verify(consume=True);stage='native print start'
             # Kobra X: hardware-documented web root-storage start; S1 unchanged.
             # No automatic alternate-namespace retry: a timed-out start may already be accepted.
             is_kx=str(p.ident.get('modelId'))=='20030'

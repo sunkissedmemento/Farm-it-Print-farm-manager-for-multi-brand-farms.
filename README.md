@@ -2,7 +2,7 @@
 
 ### One platform. Multiple brands. Smarter printing.
 
-![Version](https://img.shields.io/badge/version-0.2.16.0--alpha-blue)
+![Version](https://img.shields.io/badge/version-0.2.16.3--alpha-blue)
 ![Status](https://img.shields.io/badge/status-alpha-orange)
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
@@ -10,9 +10,13 @@
 
 **Farm-it** is a local-first 3D print farm management platform designed to bring printers from different manufacturers into a single web dashboard. The goal is to simplify machine monitoring, print job distribution, filament management, and production workflows without switching between brand-specific applications.
 
-> **Development status:** **v0.2.16.0-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.3.0-alpha is a separate experimental preview, not the current backend version.
+> **Development status:** **v0.2.16.3-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.2.16.3-alpha is a separate experimental preview, not the current backend version.
 
-## Latest release — v0.2.16.0-alpha
+## Latest release — v0.2.16.3-alpha
+
+Optional filament weight is edited at the physical slot. Group printing displays safe available and sliced required grams; tracked spools are automatically checked before print start.
+
+## Previous release — v0.2.16.0-alpha
 
 Optional manual per-spool filament weight checks before printing or supported loading. See release notes below for compatibility and limitations.
 
@@ -372,7 +376,7 @@ Automatic plate metadata/nominal lookup, forward sweep preview, experimental A1 
 
 Every subsequent patch must include an updated application version, README release notes, feature and fix descriptions, compatibility changes, known limitations, hardware validation status and applicable installation or upgrade instructions. Preserve historical entries and distinguish code presence from verified physical behavior. Do not represent an experimental preview as a stable release.
 
-**Current backend version:** v0.2.16.0-alpha  
+**Current backend version:** v0.2.16.3-alpha  
 **Status:** Active development / experimental alpha
 
 ## v0.2.15.6-alpha — Local Network Access
@@ -434,3 +438,15 @@ Every subsequent patch must include an updated application version, README relea
 - Presets are approximate and editable. Measure actual tare for unlisted or uncertain variants. No registration, inventory, RFID, sensors, or persistent weight records.
 - Slicer estimates are not actual consumption; reweigh before each operation. No automatic deduction after print in this release.
 - Requires v0.2.15.10-alpha. Stop the server, extract the patch ZIP, run `python apply_update.py <Farm-it root>`, restart and refresh. No dependencies or firmware upgrades. Installer, syntax and offline unit tests only; physical printer integration not yet tested.
+
+## v0.2.16.3-alpha — Cumulative manual filament weight update
+
+Supported direct upgrade: v0.2.15.10-alpha, v0.2.16.0-alpha, v0.2.16.1-alpha, or v0.2.16.2-alpha. This installation started at v0.2.16.0-alpha.
+
+- Enter gross weight first in the existing Bambu filament-slot and Creality filament-information editors. U1 and supported single-box ACE cards expose local weight-only editing.
+- Bambu Lab tare defaults: spool only 207 g; with carton 250 g. Other reference presets are editable. Safe printable weight = gross minus empty-spool tare minus a 15 g reserve per tracked spool.
+- Current weight is saved per physical slot in the existing farm database; no spool registration, unique spool ID or inventory history.
+- Group printing displays the **Filament Weight** column between Tags and Availability, safe available grams, required grams, and checked/unchecked/insufficient/unverified status per resolved source. Multi-tool jobs are checked independently; no pooling.
+- Tracked slots are automatically checked for individual and group printing and supported loading; disabling tracking is optional. Insufficient or unknown required mass blocks checked prints; unchecked slots retain original eligibility.
+- Dispatch revalidates and debits estimated consumption immediately before issuing a print-start command, not at upload time. Failed or uncertain starts are not automatically refunded; reweigh after such attempts, spool swaps, or printing outside Farm-it.
+- Installation: stop the server, extract the full cumulative package, run apply_update.py in the existing project root (default current directory), restart and hard refresh. No new dependency or firmware changes. Source-anchor, offline and syntax tests only; physical printers and complete browser runtime not tested.

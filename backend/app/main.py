@@ -5,7 +5,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, W
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from . import config, gcode, filament_weight as fw
+from . import config, gcode, filament_weight as fw, slot_weight as sw, weight_preview as wp
 from .network_access import network_access
 from .printers import creality_calibration as cc
 from .printers import u1_calibration as uc
@@ -36,6 +36,7 @@ for col, ddl in [('api_port','INTEGER NOT NULL DEFAULT 7125'), ('vendor',"TEXT N
     if col not in {r[1] for r in db.execute('PRAGMA table_info(printers)')}:
         db.execute(f'ALTER TABLE printers ADD COLUMN {col} {ddl}')
 db.commit()
+sw.initialize()
 printers: dict[int, PrinterAdapter] = {}
 sockets: set[WebSocket] = set()
 brands: dict[int, dict[int, str]] = {}
@@ -65,7 +66,7 @@ def startable(pid: int, state) -> bool:
 
 
 def snap(p):
-    s = p.snapshot(); s["brands"] = brands.get(p.id, {})
+    s = p.snapshot(); s["brands"] = brands.get(p.id, {}); s["slot_weights"] = sw.records(p.id)
     if s["online"] and s["print"].get("gcode_state") != "FAILED": acked.discard(p.id)  # new job/state: ack no longer applies
     # Anycubic uses a per-completion key; transient snapshots must not erase its acknowledgement.
     if s.get("adapter") != "anycubic" and s["online"] and s["print"].get("gcode_state") != "FINISH": finished_collected.pop(p.id, None)
@@ -85,7 +86,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.16.0-alpha'
+    s['farmit_version'] = '0.2.16.3-alpha'
     return s
 
 
@@ -249,7 +250,7 @@ def remove_printer(pid: int):
     if not p: raise HTTPException(404, "Printer not found")
     p.stop()
     for q in ("DELETE FROM printers WHERE id=?", "DELETE FROM slot_meta WHERE pid=?"): db.execute(q, (pid,))
-    db.commit(); brands.pop(pid, None); ptags.pop(pid, None)
+    db.commit(); brands.pop(pid, None); ptags.pop(pid, None); sw.remove(pid)
     return {"ok": True}
 
 
@@ -413,6 +414,7 @@ def detect_creality(b: CrealityDetectIn):
 
 
 class CrealityLocalFilamentIn(BaseModel):
+    slot_weight: dict | None = None
     material: str = Field("", max_length=40)
     brand: str = Field("", max_length=80)
     color: str = Field("", max_length=7)
@@ -420,24 +422,33 @@ class CrealityLocalFilamentIn(BaseModel):
 
 @app.put("/api/printers/{pid}/creality-filament/{slot}")
 def creality_local_filament(pid: int, slot: str, b: CrealityLocalFilamentIn):
-    p = get_printer(pid); s = p.snapshot()
-    if s.get("adapter") != "creality" or not s.get("online"):
-        raise HTTPException(409, "Online Creality printer required")
-    f = s.get("print", {}).get("creality_filament", {})
-    if slot not in {x["key"] for x in f.get("slots", [])}:
-        raise HTTPException(404, "Filament slot is not currently reported")
-    color = b.color.strip().upper()
-    if color and not re.fullmatch(r"#[0-9A-F]{6}", color):
-        raise HTTPException(400, "Use #RRGGBB for color")
-    values = (b.material.strip(), b.brand.strip(), color)
-    with creality_local_connection() as c:
-        identity = creality_local_identity(s)
-        if any(values):
-            c.execute("INSERT OR REPLACE INTO creality_local_filament VALUES(?,?,?,?,?)", (identity, slot, *values))
-        else:
-            c.execute("DELETE FROM creality_local_filament WHERE identity=? AND slot=?", (identity, slot))
-    c.close()
-    return {"ok": True, "local_only": True}
+    p = get_printer(pid)
+    if not p.job_lock.acquire(False): raise HTTPException(409, "Printer busy.")
+    try:
+        s = p.snapshot()
+        if s.get("adapter") != "creality" or not s.get("online"):
+            raise HTTPException(409, "Online Creality printer required")
+        f = s.get("print", {}).get("creality_filament", {})
+        if slot not in {x["key"] for x in f.get("slots", [])}:
+            raise HTTPException(404, "Filament slot is not currently reported")
+        color = b.color.strip().upper()
+        if color and not re.fullmatch(r"#[0-9A-F]{6}", color):
+            raise HTTPException(400, "Use #RRGGBB for color")
+        source = next(x for x in f.get("slots",[]) if x["key"]==slot)
+        if b.slot_weight and s["print"].get("gcode_state") not in ("IDLE","FINISH"):
+            raise HTTPException(409, "Printer must be idle to edit slot weight.")
+        weight=sw.prepare(pid,slot,b.slot_weight,source.get("material"),source.get("color"))
+        values = (b.material.strip(), b.brand.strip(), color)
+        with creality_local_connection() as c:
+            identity = creality_local_identity(s)
+            if any(values):
+                c.execute("INSERT OR REPLACE INTO creality_local_filament VALUES(?,?,?,?,?)", (identity, slot, *values))
+            else:
+                c.execute("DELETE FROM creality_local_filament WHERE identity=? AND slot=?", (identity, slot))
+        c.close()
+        sw.save(pid,slot,weight)
+        return {"ok": True, "local_only": True, "slot_weights": sw.records(pid)}
+    finally: p.job_lock.release()
 
 
 @app.get("/api/printers/{pid}/creality-diagnostics")
@@ -513,6 +524,7 @@ def collected_all():
 
 class FilamentIn(BaseModel):
     slot: int
+    slot_weight: dict | None = None
     brand: str = Field("", max_length=40)
     material: str
     color: str = Field(pattern=r"^#?[0-9A-Fa-f]{6}$")
@@ -523,17 +535,23 @@ class FilamentIn(BaseModel):
 
 @app.post("/api/printers/{pid}/filament")
 def set_filament(pid: int, b: FilamentIn):
-    p = get_printer(pid); s = snap(p)
-    if not s["online"]: raise HTTPException(409, "Printer is offline.")
-    if not startable(pid, s["print"].get("gcode_state")):
-        raise HTTPException(409, "Printer must be idle or finished to change filament settings. If it shows Failed, press Collected first.")
-    if b.material not in FIL or not (b.slot == 254 or 0 <= b.slot < 16):
-        raise HTTPException(400, "Unknown material or slot")
-    if not p.set_filament(b.slot, b.material, b.color, b.preset, b.nozzle_min, b.nozzle_max): raise HTTPException(502, "Command could not be sent.")
-    brand = b.brand.strip()
-    db.execute("INSERT OR REPLACE INTO slot_meta(pid,slot,brand) VALUES(?,?,?)", (pid, b.slot, brand)); db.commit()
-    brands.setdefault(pid, {})[b.slot] = brand
-    return {"ok": True}
+    p = get_printer(pid)
+    if not p.job_lock.acquire(False): raise HTTPException(409, "Printer busy.")
+    try:
+        s = snap(p)
+        if not s["online"]: raise HTTPException(409, "Printer is offline.")
+        if not startable(pid, s["print"].get("gcode_state")):
+            raise HTTPException(409, "Printer must be idle or finished to change filament settings. If it shows Failed, press Collected first.")
+        if b.material not in FIL or not (b.slot == 254 or 0 <= b.slot < 16):
+            raise HTTPException(400, "Unknown material or slot")
+        weight = sw.prepare(pid,b.slot,b.slot_weight,b.material,b.color)
+        if not p.set_filament(b.slot, b.material, b.color, b.preset, b.nozzle_min, b.nozzle_max): raise HTTPException(502, "Command could not be sent.")
+        brand = b.brand.strip()
+        db.execute("INSERT OR REPLACE INTO slot_meta(pid,slot,brand) VALUES(?,?,?)", (pid, b.slot, brand)); db.commit()
+        brands.setdefault(pid, {})[b.slot] = brand
+        sw.save(pid,b.slot,weight)
+        return {"ok": True, "slot_weights": sw.records(pid)}
+    finally: p.job_lock.release()
 
 
 # ---------- file library ----------
@@ -642,10 +660,33 @@ def file_layers(fid: int):
 @app.get("/api/files/{fid}/check")
 def file_check(fid: int, printer: int, slot: int):
     f=get_file(fid); s=snap(get_printer(printer))
-    if s.get("adapter") == "anycubic": return anycubic_dispatch.check(fpath(f), json.loads(f["meta"]), s, slot)
-    if s.get("adapter") == "snapmaker_u1": return u1_dispatch.check(fpath(f), json.loads(f["meta"]), s, slot)
-    return gcode.check(json.loads(f["meta"]), s, slot)
+    meta=json.loads(f["meta"])
+    if s.get("adapter")=="anycubic": result=anycubic_dispatch.check(fpath(f),meta,s,slot)
+    elif s.get("adapter")=="snapmaker_u1": result=u1_dispatch.check(fpath(f),meta,s,slot)
+    else: result=gcode.check(meta,s,slot)
+    if not result["errors"]:
+        try:sw.guard(printer,fpath(f),meta,s,slot)
+        except HTTPException as e:result["errors"].append(str(e.detail))
+    return result
 
+
+@app.put("/api/printers/{pid}/slot-weight/{slot}")
+def set_native_slot_weight(pid:int,slot:str,b:dict):
+    p=get_printer(pid)
+    if not p.job_lock.acquire(False):raise HTTPException(409,"Printer busy.")
+    try:
+        state=snap(p)
+        if not state.get("online") or state["print"].get("gcode_state") not in ("IDLE","FINISH"):
+            raise HTTPException(409,"Printer must be online and idle.")
+        if state.get("adapter") not in ("snapmaker_u1","anycubic"):raise HTTPException(400,"Use the existing filament editor.")
+        if b.get("enabled") is False:
+            prepared=sw.prepare(pid,slot,b,None,None)
+        else:
+            source=sw.reported_slot(state,slot)
+            prepared=sw.prepare(pid,slot,b,source.get("material"),source.get("color"))
+        sw.save(pid,slot,prepared)
+        return {"ok":True,"slot_weights":sw.records(pid)}
+    finally:p.job_lock.release()
 
 class WeightPlanIn(BaseModel):
     printer: int
@@ -676,11 +717,10 @@ def _start(pid: int, f, slot: int, bed_leveling: bool, upload: bool = True, star
 
 def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, start: bool, on_progress=None, filament_weights=None) -> str:
     p = get_printer(pid); s = snap(p); meta = json.loads(f["meta"])
-    def guard(state, resolved=None):
-        if filament_weights is not None:
-            fw.validate(fw.plan(fpath(f), meta, state, slot, resolved=resolved), filament_weights)
-    weight_guard = guard if filament_weights is not None else None
-    if filament_weights is not None and start: guard(s)
+    def guard(state, resolved=None, consume=False):
+        sw.guard(pid,fpath(f),meta,state,slot,filament_weights,resolved,consume)
+    weight_guard = guard if start else None
+    if start: guard(s)
     if s.get("filament_hold"): raise HTTPException(409, "Verify filament operation first")
     if s.get("calibration_hold"): raise HTTPException(409, "Calibration in progress or unverified")
     if s.get("adapter") == "anycubic":
@@ -745,6 +785,7 @@ def _start_locked(pid: int, f, slot: int, bed_leveling: bool, upload: bool, star
                 p.ensure_ams_loaded(slots[0], allow_failed=(pid in acked))
             except (RuntimeError, ValueError) as e:
                 raise HTTPException(409, f"Print not started: {e}") from e
+        guard(snap(p), slots, consume=True)
         cmd["sequence_id"] = "20"
         print(f"[start] {p.name}: {json.dumps(cmd)}", flush=True)  # exact command, for diagnosing printer errors
         if not p.publish({"print": cmd}): raise HTTPException(502, "The start command could not be sent.")
@@ -766,9 +807,9 @@ def send_print(pid: int, file_id: int = Form(...), slot: int = Form(...),
 
 @app.get("/api/files/{fid}/qualify")
 def qualify(fid: int):
-    meta = json.loads(get_file(fid)["meta"]); out = []
+    f = get_file(fid); meta = json.loads(f["meta"]); out = []; states = {}
     for p in printers.values():
-        s = snap(p); d = s["print"]
+        s = snap(p); d = s["print"]; states[p.id] = s
         if s.get("adapter") == "anycubic":
             if anycubic_dispatch.norm(meta.get('model')) == anycubic_dispatch.norm(s.get('model')):
                 out.append(anycubic_dispatch.row_for(fpath(get_file(fid)),meta,s))
@@ -801,6 +842,16 @@ def qualify(fid: int):
             if check["errors"]: row.update(reasons=check["errors"], availability="Incompatible filament")
             else: row.update(qualified=True, slots=check["slots"], slot=check["slots"][0] if check["slots"] else None, warnings=check["warnings"], availability="Available")
         out.append(row)
+    grams_cache = {}
+    for row in out:
+        row["filament_weight"] = wp.unavailable()
+        if row.get("qualified"):
+            state = states[row["id"]]
+            resolved = row["slots"] if state.get("adapter","bambu_lan")=="bambu_lan" else None
+            weight = wp.preview(row["id"],fpath(f),meta,state,-1,cache=grams_cache,resolved=resolved)
+            row["filament_weight"] = weight
+            if weight["blocked"]:
+                row.update(qualified=False,reasons=[weight["reason"]],availability="Insufficient filament weight" if weight["status"]=="insufficient" else "Unverified filament weight")
     return out
 
 
@@ -925,8 +976,8 @@ def print_many(fid: int, b: ManyIn):
     if b.mode != "send" and not b.confirm_clear: raise HTTPException(400, "Confirm the beds are clear before printing.")
     for t in b.targets:
         p = get_printer(t.printer)
-        if b.mode != "send" and t.filament_weights is not None:
-            fw.validate(fw.plan(fpath(f), json.loads(f["meta"]), snap(p), t.slot), t.filament_weights)
+        if b.mode != "send":
+            sw.guard(t.printer,fpath(f),json.loads(f["meta"]),snap(p),t.slot,t.filament_weights)
     if len({t.printer for t in b.targets}) != len(b.targets):
         raise HTTPException(400, "Duplicate printer targets.")
     jid = uuid.uuid4().hex[:10]
@@ -973,15 +1024,15 @@ def _run_manual_ams(job, targets, action, stagger):
                 if p.snapshot().get('adapter') == 'creality':
                     if not p.job_lock.acquire(False): raise HTTPException(409, 'Printer busy')
                     try:
-                         if action == 'load' and target.filament_weights is not None:
-                             fw.validate(fw.load_plan(snap(p), target.slot), target.filament_weights)
+                         if action == 'load':
+                             sw.load_guard(target.printer,snap(p),target.slot,target.filament_weights)
                          msg = cf.operate(p, snap(p), action, target.slot)
                     finally: p.job_lock.release()
                     row.update(state='pending_verification', message=msg)
                     continue
                 def load_guard():
-                    if action == 'load' and target.filament_weights is not None:
-                        fw.validate(fw.load_plan(snap(p), target.slot), target.filament_weights)
+                    if action == 'load':
+                        sw.load_guard(target.printer,snap(p),target.slot,target.filament_weights)
                 msg = _manual_ams(p, action, target.slot, weight_guard=load_guard)
                 row.update(state='completed', message=msg)
             except Exception as e:
@@ -997,8 +1048,8 @@ def manual_ams_many(b: ManualAMSIn):
     targets = list({t.printer: t for t in b.targets}.values())
     for t in targets:
         p = get_printer(t.printer)
-        if b.action == 'load' and t.filament_weights is not None:
-            fw.validate(fw.load_plan(snap(p), t.slot), t.filament_weights)
+        if b.action == 'load':
+            sw.load_guard(t.printer,snap(p),t.slot,t.filament_weights)
         if p.snapshot().get('adapter') == 'anycubic': raise HTTPException(409, 'Use native Anycubic ACE controls')
         if p.snapshot().get('adapter') == 'snapmaker_u1': raise HTTPException(409, "U1 load/unload not enabled in this release")
         if p.snapshot().get('adapter') == 'creality':
@@ -1056,7 +1107,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.16.0-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.16.3-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):

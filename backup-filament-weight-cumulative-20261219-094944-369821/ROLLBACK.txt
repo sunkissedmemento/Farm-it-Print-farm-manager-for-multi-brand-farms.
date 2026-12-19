@@ -1,0 +1,5 @@
+Stop Farm-it. Copy backed-up project files back into the project root.
+Delete only these newly introduced files:
+backend/app/slot_weight.py
+frontend/slot_weight.js
+backend/app/weight_preview.py
