@@ -7,6 +7,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from . import config, gcode, filament_weight as fw, slot_weight as sw, weight_preview as wp
 from .network_access import network_access
+from .auth import Auth, FarmAuthMiddleware
+from . import secret_store
 from .printers import creality_calibration as cc
 from .printers import u1_calibration as uc
 from .printers import creality_feed as cf
@@ -36,6 +38,7 @@ for col, ddl in [('api_port','INTEGER NOT NULL DEFAULT 7125'), ('vendor',"TEXT N
     if col not in {r[1] for r in db.execute('PRAGMA table_info(printers)')}:
         db.execute(f'ALTER TABLE printers ADD COLUMN {col} {ddl}')
 db.commit()
+secret_store.migrate(db)
 sw.initialize()
 printers: dict[int, PrinterAdapter] = {}
 sockets: set[WebSocket] = set()
@@ -86,7 +89,7 @@ def snap(p):
         s['print']['gcode_state'] = 'CALIBRATING'
     s['calibration_unavailable_reason'] = calibration_reason(s)
     s['group_calibration_unavailable_reason'] = group_calibration_reason(s)
-    s['farmit_version'] = '0.2.16.3-alpha'
+    s['farmit_version'] = '0.2.17.1-alpha'
     return s
 
 
@@ -142,6 +145,7 @@ async def lifespan(app):
     for p in printers.values(): p.stop()
 
 app = FastAPI(title="Farm-it", lifespan=lifespan)
+app.add_middleware(FarmAuthMiddleware, auth=Auth())
 
 @app.get("/api/network-access")
 def network_status():
@@ -232,7 +236,7 @@ def add_printer(b: NewPrinter):
         serial = 'moonraker-'+b.ip+'-'+str(b.api_port)
     try:
         cur = db.execute("INSERT INTO printers(name,ip,serial,code,adapter,api_port,vendor,configured_model) VALUES(?,?,?,?,?,?,?,?)",
-                         (b.name.strip(), b.ip, serial, b.code.strip(), b.adapter,b.api_port,vendor,model))
+                         (b.name.strip(), b.ip, serial, secret_store.encrypt(b.code.strip()), b.adapter,b.api_port,vendor,model))
         db.commit()
     except sqlite3.IntegrityError:
         raise HTTPException(409, "A printer with this serial is already added")
@@ -1107,7 +1111,7 @@ async def ws(ws: WebSocket):
 def index(): return FileResponse(config.FRONTEND_DIR / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 @app.get("/api/version")
-def app_version(): return {"version": "0.2.16.3-alpha", "calibration_policy": "collection-independent"}
+def app_version(): return {"version": "0.2.17.1-alpha", "calibration_policy": "collection-independent"}
 
 # Farm-it rename endpoints (display names only).
 class RenameIn(BaseModel):

@@ -2,7 +2,7 @@
 Wire facts: Nino6689/anycubic-lan docs/PROTOCOL.md and
 ChestnutLabs/printer-protocol-orchard protocols/anycubic.md.
 """
-import base64, hashlib, ipaddress, json, os, re, secrets, sqlite3, ssl, string, threading, time, uuid
+import base64, hashlib, ipaddress, json, os, re, secrets, sqlite3, string, threading, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 from .moonraker import MoonrakerAdapter
@@ -192,6 +192,8 @@ class AnycubicAdapter(MoonrakerAdapter):
 
     def _connect(self):
         import paho.mqtt.client as mqtt
+        from ..tls_pins import mqtt_client, pinned_context
+        pinned_context(self.ip, 9883)
         d=discover(self.ip); c=handshake(self.ip,d)
         if self.stop_event.is_set():raise RuntimeError('Adapter stopping')
         with self.lock:
@@ -199,13 +201,10 @@ class AnycubicAdapter(MoonrakerAdapter):
             self.info={};self.boxes=[];self.ext={};self.lights=[];self.peripherals={};self.last=0.;self.boxes_at=0.;self.ext_at=0.;self.start_report={}
         self.ident={k:d.get(k) for k in ('modelId','modelName','cn')}; self.model=str(d.get('modelName') or 'Anycubic '+str(d['modelId']))
         self.upload_url=d.get('fileUploadurl'); self.model_id=str(d['modelId']); self.device_id=str(c['deviceId'])
-        client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id='farmit-'+uuid.uuid4().hex[:16],protocol=mqtt.MQTTv311)
+        client=mqtt_client(mqtt.CallbackAPIVersion.VERSION2,client_id='farmit-'+uuid.uuid4().hex[:16],protocol=mqtt.MQTTv311)
         client.username_pw_set(c['username'],c['password'])
-        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE
         cert=os.environ.get('FARMIT_ANYCUBIC_CERT'); key=os.environ.get('FARMIT_ANYCUBIC_KEY')
-        if cert and key: ctx.load_cert_chain(cert,key)
-        if os.environ.get('FARMIT_ANYCUBIC_LEGACY_TLS')=='1':ctx.set_ciphers('DEFAULT:@SECLEVEL=0')
-        client.tls_set_context(ctx); client.on_connect=self._on_connect;client.on_disconnect=self._on_disconnect;client.on_message=self._on_message
+        client.configure_pin(self.ip, 9883, cert, key); client.on_connect=self._on_connect;client.on_disconnect=self._on_disconnect;client.on_message=self._on_message
         self.client=client;client.connect(self.ip,9883,60);client.loop_start()
         if not self.connected.wait(15): raise RuntimeError('MQTT connection not confirmed. Some firmware requires a slicer client certificate.')
 
@@ -303,7 +302,7 @@ class AnycubicAdapter(MoonrakerAdapter):
                     with self.lock: stale=time.monotonic()-(self.last or connected_at)>25
                     if stale:break
             except Exception as e:
-                with self.lock:self.error='Anycubic connection unavailable: '+type(e).__name__+'. Check LAN Mode, IP and slicer client certificate if required.'
+                with self.lock:self.error=('TLS enrollment required: run scripts/enroll_printer_tls.py' if 'certificate not enrolled' in str(e) else 'Anycubic connection unavailable: '+type(e).__name__+'. Check TLS pin, LAN Mode, IP and slicer client certificate if required.')
             finally:
                 self.connected.clear()
                 if self.client:
@@ -416,3 +415,4 @@ class AnycubicAdapter(MoonrakerAdapter):
             if current and not same:break
             time.sleep(.5)
         raise TimeoutError('Anycubic '+action+' outcome unconfirmed. Inspect printer touchscreen; command was not resent.')
+

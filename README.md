@@ -1,8 +1,8 @@
 # Farm-it
 
-### One platform. Multiple brands. Smarter printing.
+### Local Bambu Lab print farm manager with experimental multi-brand adapters
 
-![Version](https://img.shields.io/badge/version-0.2.16.3--alpha-blue)
+![Version](https://img.shields.io/badge/version-0.2.17.1--alpha-blue)
 ![Status](https://img.shields.io/badge/status-alpha-orange)
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/backend-FastAPI-009688)
@@ -10,9 +10,17 @@
 
 **Farm-it** is a local-first 3D print farm management platform designed to bring printers from different manufacturers into a single web dashboard. The goal is to simplify machine monitoring, print job distribution, filament management, and production workflows without switching between brand-specific applications.
 
-> **Development status:** **v0.2.16.3-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.2.16.3-alpha is a separate experimental preview, not the current backend version.
+> **Development status:** **v0.2.17.1-alpha**. Farm-it now includes native Bambu Lab, Creality, Snapmaker U1 and Anycubic integrations, plus experimental read-only Moonraker monitoring. Automatic AMS loading and active tray verification have been confirmed in operator hardware testing. Other integrations remain capability-dependent and require model-specific validation. Auto Harvest v0.2.16.3-alpha is a separate experimental preview, not the current backend version.
 
-## Latest release — v0.2.16.3-alpha
+## Latest release — v0.2.17.1-alpha
+
+Batch TLS certificate enrollment. Review all presented fingerprints, then enter YES ALL once. Existing changed pins require separate approval.
+
+## Previous release — v0.2.17.0-alpha
+
+Localhost-first access, single-admin authentication, encrypted printer credentials, explicit TLS certificate enrollment, MIT licensing and automated test workflow. See [SECURITY.md](SECURITY.md) before connecting printers or enabling LAN access.
+
+## Previous release — v0.2.16.3-alpha
 
 Optional filament weight is edited at the physical slot. Group printing displays safe available and sliced required grams; tracked spools are automatically checked before print start.
 
@@ -125,7 +133,7 @@ Requirements: Python 3.12 (add it to PATH), Git, PowerShell, and a compatible pr
 Clone the repository:
 
 ```powershell
-git clone https://github.com/sunkissedmemento/Farm-it-Print-farm-manager-for-multi-brand-farms..git Farm-it
+git clone https://github.com/sunkissedmemento/Farm-it.git Farm-it
 cd Farm-it
 ```
 
@@ -135,24 +143,24 @@ Start the development server:
 .\scripts\dev.ps1
 ```
 
-The script creates a virtual environment, installs the backend dependencies, and launches the application. Open **http://localhost:8080** in your browser. If PowerShell blocks the script, review your execution policy; for a trusted local script, the existing project suggests `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+The script creates a virtual environment, installs the backend dependencies, and launches the application. On first run, the console prints a generated admin password once (or set FARMIT_ADMIN_PASSWORD beforehand). Enroll printer certificates using the instructions in [SECURITY.md](SECURITY.md). Open **http://localhost:8080** in your browser. If PowerShell blocks the script, review your execution policy; for a trusted local script, the existing project suggests `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 To add a printer, select **Add printer**, then select the appropriate adapter and enter its local IP address and any required credentials or configuration. Bambu registration requires serial number and LAN access code; Creality supports IP-first identification; U1 uses its Moonraker settings; Anycubic registration requires the actual installed nozzle diameter. Once connected, upload a compatible sliced file, select one or more compatible printers, review the pre-print checks, and confirm the beds are clear before starting. For automatic AMS printing, use a sliced `.gcode.3mf` file and ensure the spool material and color settings are correct. Auto mode prioritizes compatible material and color; a single-printer job also allows a manual slot override.
 
 To test Bambu printer communication independently, run from the repository root after setup (replace the example values):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\spike.py 192.168.1.100 YOUR_SERIAL YOUR_LAN_CODE
+.\.venv\Scripts\python.exe scripts\spike.py 192.168.1.100 YOUR_SERIAL
 ```
 
 ## Configuration
 
 | Environment variable | Default |
 | --- | --- |
-| `BAMBUFARM_HOST` | `0.0.0.0` |
-| `BAMBUFARM_PORT` | `8080` |
-| `BAMBUFARM_DATA` | `data/` |
-| `BAMBUFARM_FRONTEND` | `frontend/` |
+| `FARMIT_HOST` | `127.0.0.1` |
+| `FARMIT_PORT` | `8080` |
+| `FARMIT_DATA` | `data/` |
+| `FARMIT_FRONTEND` | `frontend/` |
 | `BAMBUFARM_SENSOR_BLOCKS` | `1` (external spool sensor check enabled) |
 
 ## Project structure
@@ -228,17 +236,17 @@ Planned: detect completion, verify cooldown and safe positions, request extracti
 
 A second adapter supports read-only polling of reachable Klipper/Moonraker servers on a trusted LAN. Register the actual vendor and model manually, IPv4 address, Moonraker HTTP port (default 7125), and optional API key. Creality models exposing a compatible Moonraker API may be tested through this adapter; not all Creality printers expose it.
 
-The adapter normalizes printer state, progress, temperatures and file name into the Farm-it dashboard. It does not support print upload/start, pause/resume/stop, calibration, AMS or filament control. Model and G-code compatibility are not automatically verified for this adapter. Bambu LAN remains unchanged. Physical printer validation is required. Do not expose Moonraker or Farm-it to the internet; HTTP traffic is not encrypted.
+The adapter normalizes printer state, progress, temperatures and file name into the Farm-it dashboard. It does not support print upload/start, pause/resume/stop, calibration, AMS or filament control. Model and G-code compatibility are not automatically verified for this adapter. Bambu LAN uses enrolled certificates for TLS transport. Physical printer validation is required. Do not expose Moonraker or Farm-it to the internet; HTTP traffic is not encrypted.
 
 ## Current limitations and security
 
 Farm-it is an early-stage alpha project, not a production-ready farm controller. The verified automatic AMS workflow targets supported single-filament `.gcode.3mf` jobs with conventional four-slot AMS units. Raw `.gcode` does not support guaranteed automatic AMS mapping. The current file importer selects the first matching sliced plate from a 3MF archive. Multi-filament and dual-nozzle workflows, automatic queue scheduling, and broad firmware compatibility are not yet fully validated or available.
 
-Camera streaming, native U1 and Anycubic operation, and Creality model-specific controls remain experimental. Use only on a trusted local network. The prototype does not implement application authentication, stores printer access codes in the local database, and disables printer TLS certificate verification. Do not expose the service to the public internet, share the data directory, or start prints without verifying the machine and build plate in person.
+Camera streaming, native U1 and Anycubic operation, and Creality model-specific controls remain experimental. Use only on a trusted local network. Application authentication is enabled by default, access codes are encrypted at rest, and supported printer TLS endpoints require explicit certificate enrollment. Legacy plaintext LAN protocols remain unencrypted; Bambu RTSPS cameras are disabled until they can be pinned safely. See [SECURITY.md](SECURITY.md). Do not expose the service to the public internet, share the data directory, or start prints without verifying the machine and build plate in person.
 
 ## Contributing
 
-Feedback, compatibility test results, bug reports, and suggestions for additional printer integrations are welcome through [GitHub Issues](https://github.com/sunkissedmemento/Farm-it-Print-farm-manager-for-multi-brand-farms./issues). Never include actual printer access codes or other credentials in reports.
+Feedback, compatibility test results, bug reports, and suggestions for additional printer integrations are welcome through [GitHub Issues](https://github.com/sunkissedmemento/Farm-it/issues). Never include actual printer access codes or other credentials in reports.
 
 ---
 
@@ -450,3 +458,8 @@ Supported direct upgrade: v0.2.15.10-alpha, v0.2.16.0-alpha, v0.2.16.1-alpha, or
 - Tracked slots are automatically checked for individual and group printing and supported loading; disabling tracking is optional. Insufficient or unknown required mass blocks checked prints; unchecked slots retain original eligibility.
 - Dispatch revalidates and debits estimated consumption immediately before issuing a print-start command, not at upload time. Failed or uncertain starts are not automatically refunded; reweigh after such attempts, spool swaps, or printing outside Farm-it.
 - Installation: stop the server, extract the full cumulative package, run apply_update.py in the existing project root (default current directory), restart and hard refresh. No new dependency or firmware changes. Source-anchor, offline and syntax tests only; physical printers and complete browser runtime not tested.
+
+
+## License
+
+Farm-it is distributed under the [MIT License](LICENSE).

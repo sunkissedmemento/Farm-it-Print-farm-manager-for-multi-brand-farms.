@@ -1,6 +1,6 @@
 """On-demand LAN camera frames. No print dispatch or motion commands."""
-import atexit, tempfile, json, hashlib, ipaddress, os, shutil, socket, ssl, struct, subprocess, threading, time, queue
-from urllib.parse import urlsplit, urljoin, quote
+import atexit, tempfile, json, hashlib, ipaddress, os, shutil, socket, struct, subprocess, threading, time, queue
+from urllib.parse import urlsplit, urljoin
 import requests
 from fastapi import HTTPException, Request
 from fastapi.responses import Response, JSONResponse
@@ -127,9 +127,11 @@ class Camera:
     def bambu_jpeg(self,ip):
         code=str(getattr(self.p,'code','') or '').encode('ascii')
         if not 1<=len(code)<=32:raise ValueError('Missing LAN camera access code')
-        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);ctx.check_hostname=False;ctx.verify_mode=ssl.CERT_NONE
+        from .tls_pins import pinned_context, check_peer
+        ctx, der = pinned_context(ip, 6000)
         with socket.create_connection((ip,6000),timeout=5) as raw:
             with ctx.wrap_socket(raw,server_hostname=ip) as s:
+                check_peer(s, der)
                 s.settimeout(5);s.sendall(struct.pack('<IIII32s32s',0x40,0x3000,0,0,b'bblp',code))
                 while self.active():
                     n=struct.unpack('<I',read_exact(s,16)[:4])[0]
@@ -333,12 +335,9 @@ class Camera:
                 if not s.get('online'):raise RuntimeError('Printer offline')
                 if adapter=='bambu_lan':
                     if any(x in model for x in ('p1','a1')):
-                        try:self.bambu_jpeg(ip)
-                        except (OSError,ValueError,EOFError):
-                            if not self.active():break
-                            if 'p1s' not in model:raise
-                            self.decode(source='rtsps://bblp:'+quote(str(self.p.code),safe='')+'@'+ip+':322/streaming/live/1')
-                    else:self.decode(source='rtsps://bblp:'+quote(str(self.p.code),safe='')+'@'+ip+':322/streaming/live/1')
+                        self.bambu_jpeg(ip)
+                    else:
+                        raise RuntimeError('Bambu RTSPS camera disabled: exact certificate pinning not available')
                 elif adapter=='anycubic':self.anycubic(ip,s)
                 elif adapter=='snapmaker_u1':self.u1_native(ip)
                 elif adapter=='creality':self.creality(ip,model)
@@ -382,3 +381,4 @@ def install(app,get_printer):
         if f:return Response(f,media_type='image/jpeg',headers={'Cache-Control':'no-store'})
         return JSONResponse({'status':status},status_code=503,headers={'Cache-Control':'no-store'})
     return pool
+

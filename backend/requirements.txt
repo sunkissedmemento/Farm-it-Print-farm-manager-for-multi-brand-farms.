@@ -1,6 +1,8 @@
 fastapi>=0.115
 uvicorn[standard]>=0.30
-paho-mqtt>=2.0
+paho-mqtt==2.1.0
 python-multipart>=0.0.9
 websockets>=15,<17
 zeroconf>=0.132,<1
+cryptography>=44,<51
+requests>=2.32,<3

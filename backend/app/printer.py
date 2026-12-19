@@ -1,5 +1,6 @@
 """One MQTT-TLS connection per printer. paho runs in its own thread."""
-import ftplib, json, socket, ssl, threading, time
+import ftplib, json, socket, threading, time
+from .tls_pins import mqtt_client, pinned_context, check_peer
 import paho.mqtt.client as mqtt
 
 KEEP = {
@@ -26,7 +27,12 @@ class _ImplicitFTP(ftplib.FTP_TLS):
         self.host, self.port, self.timeout = host, port, timeout
         self.sock = socket.create_connection((host, port), timeout)
         self.af = self.sock.family
-        self.sock = self.context.wrap_socket(self.sock, server_hostname=host)
+        try:
+            self.sock = self.context.wrap_socket(self.sock, server_hostname=host)
+            check_peer(self.sock, self.peer_cert)
+        except BaseException:
+            self.sock.close()
+            raise
         self.file = self.sock.makefile("r", encoding=self.encoding)
         self.welcome = self.getresp()
         return self.welcome
@@ -34,7 +40,12 @@ class _ImplicitFTP(ftplib.FTP_TLS):
     def ntransfercmd(self, cmd, rest=None):
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
         if self._prot_p:
-            conn = self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+            try:
+                conn = self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+                check_peer(conn, self.peer_cert)
+            except BaseException:
+                conn.close()
+                raise
         return conn, size
 
     def storbinary(self, cmd, fp, blocksize=65536, callback=None, rest=None):
@@ -75,12 +86,9 @@ class Printer:
         self._load_ack = None
         self._ams_tray_report = 0.0
         self._ams_phase_report = 0.0
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                                  client_id=f"bambufarm-{self.serial[-6:]}-{int(time.time())%10000}")
+        self.client = mqtt_client(mqtt.CallbackAPIVersion.VERSION2,
+                                  client_id=f"farmit-{self.serial[-6:]}-{int(time.time())%10000}")
         self.client.username_pw_set("bblp", self.code)
-        # LAN printers use a self-signed cert. Pinning comes later.
-        self.client.tls_set(cert_reqs=ssl.CERT_NONE)
-        self.client.tls_insecure_set(True)
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
@@ -89,6 +97,11 @@ class Printer:
         self.request = f"device/{self.serial}/request"
 
     def start(self):
+        try:
+            self.client.configure_pin(self.ip, 8883)
+        except (RuntimeError, OSError, ValueError) as exc:
+            self.error = str(exc)
+            return
         self.client.connect_async(self.ip, 8883, keepalive=30)
         self.client.loop_start()
 
@@ -154,10 +167,9 @@ class Printer:
                 pos = fileobj.tell(); fileobj.seek(0, 2); total = fileobj.tell(); fileobj.seek(pos)
                 fileobj = _Progress(fileobj, total, on_progress)
             except (OSError, AttributeError): pass
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx, der = pinned_context(self.ip, 990)
         ftp = _ImplicitFTP(context=ctx)
+        ftp.peer_cert = der
         ftp.connect(self.ip, 990)
         try:
             ftp.login("bblp", self.code)
@@ -350,3 +362,4 @@ class Printer:
                     "online": online, "message": "" if online else (self.error or "No recent data"),
                     "age": round(time.time() - self.last_report) if self.last_report else None,
                     "print": dict(self.data) if online else {}}
+

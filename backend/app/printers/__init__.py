@@ -1,6 +1,7 @@
 """Explicit adapter registry. Unsupported vendors fail closed."""
 from .bambu import BambuAdapter
 from .base import PrinterAdapter
+from ..secret_store import decrypt
 from .creality import CrealityAdapter
 from .moonraker import MoonrakerAdapter
 from .snapmaker import SnapmakerU1Adapter
@@ -21,4 +22,7 @@ def create_adapter(row) -> PrinterAdapter:
     key = row["adapter"]
     if key not in ADAPTERS:
         raise ValueError(f"Unsupported printer adapter: {key}")
-    return ADAPTERS[key](row)
+    values = dict(row)
+    values["code"] = decrypt(values["code"])
+    return ADAPTERS[key](values)
+

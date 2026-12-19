@@ -4,5 +4,12 @@ data/*
 __pycache__/
 farmit-backup-*/
 farmit-*-backup-*/
-farmit-backup-*/
-farmit-*-backup-*/
+
+.env
+.env.*
+!.env.example
+.farmit/
+*.key
+*.pem
+.pytest_cache/
+.ruff_cache/
